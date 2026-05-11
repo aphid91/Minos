@@ -1,0 +1,149 @@
+import numpy as np
+from .mino import Mino
+
+
+class MinoBoard:
+    """Grid-based container for Minos with adjacency tracking.
+
+    Grid convention: _grid[x, y] with shape (width, height).
+    Print grid.T for a visually intuitive layout (rows=y, cols=x).
+    """
+
+    _DIRECTIONS = np.array([[1, 0], [-1, 0], [0, 1], [0, -1]], dtype=np.int32)
+
+    def __init__(self, width: int, height: int):
+        self.width = width
+        self.height = height
+        self._grid: np.ndarray = np.zeros((width, height), dtype=np.uint32)
+        self._minos: dict[int, Mino] = {}
+        self._graph: dict[int, set[int]] = {}
+
+    # ── Public API ────────────────────────────────────────────────
+
+    def add(self, mino: Mino) -> bool:
+        """Place a mino on the board.
+
+        Off-board cells are silently ignored (minos can hang off edges).
+        Rejects if: zero cells on board, or any on-board cell overlaps.
+        """
+        cells = mino.world_cells()
+
+        # Which cells land on the board?
+        on_board = (
+            (cells[:, 0] >= 0) & (cells[:, 0] < self.width) &
+            (cells[:, 1] >= 0) & (cells[:, 1] < self.height)
+        )
+        if not np.any(on_board):
+            return False
+
+        board_cells = cells[on_board]
+
+        # Overlap check (vectorized)
+        occupied = self._grid[board_cells[:, 0], board_cells[:, 1]]
+        if np.any(occupied != 0):
+            return False
+
+        # Commit
+        mino_id = mino._id
+        mino.placed = True
+
+        for x, y in board_cells:
+            self._grid[x, y] = mino_id
+
+        self._minos[mino_id] = mino
+        self._graph[mino_id] = set()
+        self._recompute_neighbors(mino_id)
+
+        return True
+
+    def remove(self, target) -> Mino | None:
+        """Remove a mino by ID (int), Mino object, or position (x, y) tuple.
+
+        Returns the removed Mino, or None if not found.
+        """
+        mino_id = self._resolve_id(target)
+        if mino_id is None:
+            return None
+
+        mino = self._minos.get(mino_id)
+        if mino is None:
+            return None
+
+        # Clear grid cells
+        cells = mino.world_cells()
+        for x, y in cells:
+            if 0 <= x < self.width and 0 <= y < self.height:
+                if self._grid[x, y] == mino_id:
+                    self._grid[x, y] = 0
+
+        # Update graph: remove edges from neighbors, then delete entry
+        for neighbor_id in self._graph.get(mino_id, set()):
+            self._graph[neighbor_id].discard(mino_id)
+        del self._graph[mino_id]
+
+        del self._minos[mino_id]
+        mino.placed = False
+        return mino
+
+    def get(self, x: int, y: int) -> Mino | None:
+        """Return the Mino at grid position (x, y), or None."""
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            return None
+        mino_id = int(self._grid[x, y])
+        if mino_id == 0:
+            return None
+        return self._minos.get(mino_id)
+
+    def get_neighbs(self, target) -> list[Mino]:
+        """Get neighboring Minos (sharing grid edges, not corners).
+
+        Args:
+            target: Mino object or int mino id.
+        """
+        if isinstance(target, Mino):
+            mino_id = target._id
+        elif isinstance(target, int):
+            mino_id = target
+        else:
+            raise TypeError(f"get_neighbs() expects Mino or int, got {type(target)}")
+
+        neighbor_ids = self._graph.get(mino_id, set())
+        return [self._minos[nid] for nid in neighbor_ids if nid in self._minos]
+
+    # ── Internal ──────────────────────────────────────────────────
+
+    def _resolve_id(self, target) -> int | None:
+        """Resolve a remove() target to a mino id."""
+        if isinstance(target, int):
+            return target
+        if isinstance(target, Mino):
+            return target._id
+        if isinstance(target, tuple) and len(target) == 2:
+            x, y = target
+            if 0 <= x < self.width and 0 <= y < self.height:
+                mid = int(self._grid[x, y])
+                return mid if mid != 0 else None
+            return None
+        raise TypeError(f"remove() expects int, Mino, or (x,y) tuple, got {type(target)}")
+
+    def _recompute_neighbors(self, mino_id: int):
+        """Recompute adjacency edges for a single mino after placement."""
+        mino = self._minos[mino_id]
+        cells = mino.world_cells()
+
+        neighbors: set[int] = set()
+        for x, y in cells:
+            for dx, dy in self._DIRECTIONS:
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < self.width and 0 <= ny < self.height:
+                    other_id = int(self._grid[nx, ny])
+                    if other_id != 0 and other_id != mino_id:
+                        neighbors.add(other_id)
+
+        # Set edges (symmetric)
+        self._graph[mino_id] = neighbors
+        for nid in neighbors:
+            self._graph[nid].add(mino_id)
+
+    def __repr__(self) -> str:
+        return f"MinoBoard({self.width}x{self.height}, {len(self._minos)} minos)"

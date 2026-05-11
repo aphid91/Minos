@@ -1,39 +1,20 @@
-"""Minimal ImGui + GLFW integration.
+"""Minimal ImGui + GLFW integration for Minos.
 
-Drop-in UI base class: creates the imgui context, sets up the glfw_backend renderer,
-wires GLFW callbacks through imgui, and enables docking.
-
-Usage:
-    window = glfw.create_window(...)
-    glfw.make_context_current(window)
-    ui = UIBase(window)
-
-    # Main loop
-    while not glfw.window_should_close(window):
-        glfw.poll_events()
-        ui.begin_frame()
-        # ... your imgui widgets here ...
-        ui.end_frame()
-
-    ui.cleanup()
-    glfw.terminate()
+Adapted from examples/ui_base.py. Creates the imgui context, sets up the
+glfw_backend renderer, wires GLFW callbacks through imgui, and enables docking.
 """
 
 import glfw
 from imgui_bundle import imgui
 from imgui_bundle.python_backends import glfw_backend
 
+
 class UIBase:
     """Minimal imgui/glfw integration — no app-specific logic."""
 
     def __init__(self, window):
         self.window = window
-
-        # App references (set via bind())
-        self.camera = None
-        self.system = None
-
-        self.viewport_focused = False
+        self.board = None  # set via bind()
 
         # ── ImGui context & renderer ──────────────────────────────
         imgui.create_context()
@@ -41,16 +22,16 @@ class UIBase:
 
         io = imgui.get_io()
         io.config_flags |= imgui.ConfigFlags_.docking_enable
-
-        # Default font (call before first frame)
         io.fonts.add_font_default()
 
         # ── GLFW callbacks ────────────────────────────────────────
-        self._imgui_mouse_cb    = glfw.set_mouse_button_callback(window, None)
-        self._imgui_cursor_cb   = glfw.set_cursor_pos_callback(window, None)
-        self._imgui_scroll_cb   = glfw.set_scroll_callback(window, None)
-        self._imgui_key_cb      = glfw.set_key_callback(window, None)
-        self._imgui_char_cb     = glfw.set_char_callback(window, None)
+        # GlfwRenderer installs its own callbacks. We read them back,
+        # then install wrappers that chain through imgui + our hooks.
+        self._imgui_mouse_cb  = glfw.set_mouse_button_callback(window, None)
+        self._imgui_cursor_cb = glfw.set_cursor_pos_callback(window, None)
+        self._imgui_scroll_cb = glfw.set_scroll_callback(window, None)
+        self._imgui_key_cb    = glfw.set_key_callback(window, None)
+        self._imgui_char_cb   = glfw.set_char_callback(window, None)
 
         glfw.set_mouse_button_callback(window, self._on_mouse_button)
         glfw.set_cursor_pos_callback(window, self._on_cursor_pos)
@@ -89,12 +70,11 @@ class UIBase:
     def _on_framebuffer_size(self, window, width, height):
         self.on_framebuffer_size(window, width, height)
 
-    # ── App binding ─────────────────────────────────────────────────
+    # ── App binding ───────────────────────────────────────────────
 
-    def bind(self, camera, system):
-        """Store references to app objects for use in input hooks."""
-        self.camera = camera
-        self.system = system
+    def bind(self, board):
+        """Store a reference to the MinoBoard for display."""
+        self.board = board
 
     # ── Override hooks (no-ops by default) ────────────────────────
 
@@ -110,11 +90,6 @@ class UIBase:
     def on_key(self, window, key, scancode, action, mods):
         if imgui.get_io().want_capture_keyboard:
             return
-        if action != glfw.PRESS:
-            return
-
-        if key == glfw.KEY_R:
-            self.system.reset()
 
     def on_char(self, window, char):
         pass
@@ -125,37 +100,30 @@ class UIBase:
     # ── Frame helpers ─────────────────────────────────────────────
 
     def _begin_frame(self):
-        """Call at the start of each frame, before any imgui widgets."""
         self.imgui_renderer.process_inputs()
         imgui.new_frame()
 
     def _end_frame(self):
-        """Call at the end of each frame, after all imgui widgets."""
         imgui.render()
         self.imgui_renderer.render(imgui.get_draw_data())
 
     def frame(self):
         self._begin_frame()
         imgui.dock_space_over_viewport()
-        imgui.begin('System Viewport')
 
-        self.viewport_focused = imgui.is_window_focused()
-
-        # Get draw area
-        avail = imgui.get_content_region_avail()
-        viewport_pos = imgui.get_cursor_screen_pos()
-        viewport_size = (max(1, avail.x), max(1, avail.y))
-
-        # Draw sim grid via camera
-        draw_list = imgui.get_window_draw_list()
-        self.camera.render_sim(self.system, draw_list,
-                               (viewport_pos.x, viewport_pos.y),
-                               viewport_size)
-
-        # Reserve the space so the window has proper size
-        imgui.dummy(avail)
-
+        imgui.begin("Board Info")
+        if self.board:
+            imgui.text(f"Board: {self.board.width} x {self.board.height}")
+            imgui.text(f"Minos placed: {len(self.board._minos)}")
+            imgui.separator()
+            for mino_id, mino in self.board._minos.items():
+                neighbs = self.board.get_neighbs(mino_id)
+                imgui.text(f"  Mino {mino_id}: {len(mino.shape)} cells, "
+                           f"{len(neighbs)} neighbors")
+        else:
+            imgui.text("No board loaded.")
         imgui.end()
+
         self._end_frame()
 
     # ── Cleanup ───────────────────────────────────────────────────
