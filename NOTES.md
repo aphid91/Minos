@@ -96,9 +96,8 @@ Possible extensions:
 ## For Future Claudes
 
 When working on this project:
-1. The `examples/` directory is a **reference implementation** of the imgui+glfw+moderngl stack. Don't modify it.
-2. The engine (`minos/engine/`) should stay free of graphics imports.
-3. IDs start at 1 and never repeat. Don't change this without considering GPU SSBO implications.
-4. Grid convention is `_grid[x, y]` -- x is the first axis. This is intentional (math convention), not a bug.
-5. The adjacency graph is symmetric. Every method that modifies it must maintain symmetry.
-6. Off-board cells being silently ignored is a feature, not a bug. It enables edge-hanging pieces.
+1. The engine (`minos/engine/`) should stay free of graphics imports.
+2. IDs start at 1 and never repeat. Don't change this without considering GPU SSBO implications.
+3. Grid convention is `_grid[x, y]` -- x is the first axis. This is intentional (math convention), not a bug.
+4. The adjacency graph is symmetric. Every method that modifies it must maintain symmetry.
+5. Off-board cells being silently ignored is a feature, not a bug. It enables edge-hanging pieces.
