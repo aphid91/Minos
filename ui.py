@@ -14,7 +14,12 @@ class UIBase:
 
     def __init__(self, window):
         self.window = window
-        self.board = None  # set via bind()
+        self.board = None       # set via bind()
+        self.renderer = None    # set via bind()
+
+        # Viewport state (read by Orchestrator for camera input + resize)
+        self.viewport_focused = False
+        self.viewport_size = (800, 600)
 
         # ── ImGui context & renderer ──────────────────────────────
         imgui.create_context()
@@ -72,9 +77,10 @@ class UIBase:
 
     # ── App binding ───────────────────────────────────────────────
 
-    def bind(self, board):
-        """Store a reference to the MinoBoard for display."""
+    def bind(self, board, renderer=None):
+        """Store references to board and renderer for display."""
         self.board = board
+        self.renderer = renderer
 
     # ── Override hooks (no-ops by default) ────────────────────────
 
@@ -111,6 +117,23 @@ class UIBase:
         self._begin_frame()
         imgui.dock_space_over_viewport()
 
+        # ── Viewport panel ────────────────────────────────────────
+        imgui.begin("Viewport")
+        self.viewport_focused = imgui.is_window_focused()
+        avail = imgui.get_content_region_avail()
+        self.viewport_size = (int(avail.x), int(avail.y))
+
+        if self.renderer and self.viewport_size[0] > 0 and self.viewport_size[1] > 0:
+            tex_id = self.renderer.camera.render_target.glo
+            imgui.image(
+                imgui.ImTextureRef(tex_id),
+                imgui.ImVec2(avail.x, avail.y),
+                imgui.ImVec2(0, 1),  # UV0: flip Y (OpenGL -> ImGui)
+                imgui.ImVec2(1, 0),  # UV1
+            )
+        imgui.end()
+
+        # ── Board Info panel ──────────────────────────────────────
         imgui.begin("Board Info")
         if self.board:
             imgui.text(f"Board: {self.board.width} x {self.board.height}")

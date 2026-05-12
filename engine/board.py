@@ -1,5 +1,5 @@
 import numpy as np
-from .mino import Mino
+from .mino import Mino, MAX_MINOS
 
 
 class MinoBoard:
@@ -17,6 +17,11 @@ class MinoBoard:
         self._grid: np.ndarray = np.zeros((width, height), dtype=np.uint32)
         self._minos: dict[int, Mino] = {}
         self._graph: dict[int, set[int]] = {}
+
+        # MINO_STRUCT
+        self._mino_data: np.ndarray = np.zeros(MAX_MINOS, dtype=np.float32)
+        self._mino_data_dirty: bool = True
+        self._grid_dirty: bool = True
 
     # ── Public API ────────────────────────────────────────────────
 
@@ -54,6 +59,11 @@ class MinoBoard:
         self._graph[mino_id] = set()
         self._recompute_neighbors(mino_id)
 
+        # MINO_STRUCT
+        self._mino_data[mino_id] = mino.hue
+        self._mino_data_dirty = True
+        self._grid_dirty = True
+
         return True
 
     def remove(self, target) -> Mino | None:
@@ -83,6 +93,7 @@ class MinoBoard:
 
         del self._minos[mino_id]
         mino.placed = False
+        self._grid_dirty = True
         return mino
 
     def get(self, x: int, y: int) -> Mino | None:

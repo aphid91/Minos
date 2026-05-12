@@ -1,5 +1,9 @@
+import random
+
 import numpy as np
 from .transform import Transform
+
+MAX_MINOS = 10000
 
 
 class IdProvider:
@@ -9,6 +13,10 @@ class IdProvider:
         self._next: int = 1
 
     def next_id(self) -> int:
+        if self._next >= MAX_MINOS:
+            raise RuntimeError(
+                f"Cannot issue mino ID {self._next}: would exceed MAX_MINOS ({MAX_MINOS})"
+            )
         id_ = self._next
         self._next += 1
         return id_
@@ -24,7 +32,7 @@ id_provider = IdProvider()
 class Mino:
     """A polyomino piece: a set of occupied cells with a transform."""
 
-    __slots__ = ('_id', 'shape', 'transform', 'species', 'sated', 'placed')
+    __slots__ = ('_id', 'shape', 'transform', 'species', 'sated', 'placed', 'hue')
 
     def __init__(self, shape, transform: Transform | None = None):
         self._id: int = id_provider.next_id()
@@ -33,6 +41,7 @@ class Mino:
         self.species = None   # todo: Species
         self.sated: bool = True
         self.placed: bool = False
+        self.hue: float = random.random()
 
     @property
     def id(self) -> int:

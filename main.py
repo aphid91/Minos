@@ -5,6 +5,7 @@ import os
 sys.path.insert(0, os.path.dirname(__file__))
 
 import glfw
+import moderngl
 from manager import Orchestrator
 
 
@@ -19,7 +20,8 @@ class App:
             raise RuntimeError("Failed to create GLFW window")
 
         glfw.make_context_current(self.window)
-        self.orchestrator = Orchestrator(self.window)
+        self.ctx = moderngl.create_context()
+        self.orchestrator = Orchestrator(self.window, self.ctx)
         self.last_time = glfw.get_time()
 
     def run(self):

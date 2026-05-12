@@ -1,0 +1,73 @@
+#version 430 core
+
+uniform usampler2D grid_tex;
+uniform vec2 camera_center;  // camera look-at in canvas UV space
+uniform float zoom;           // 1.0 = default, >1 = zoomed in
+uniform vec2 canvas_size;     // grid texture dimensions in pixels
+uniform vec2 target_size;     // render target dimensions in pixels
+
+// MINO_STRUCT
+struct Mino {
+    float hue;
+};
+
+// MINO_STRUCT
+layout(std430, binding = 0) readonly buffer MinoBuffer {
+    Mino minos[];
+};
+
+in vec2 uv;
+out vec4 fragColor;
+
+vec3 hsv2rgb(vec3 c) {
+    vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0);
+    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+void main() {
+    // Map fragment UV to centered NDC [-1, 1]
+    vec2 ndc = (uv - 0.5) * 2.0;
+
+    // Aspect ratio correction: "contain" the canvas in the render target
+    // so that a circle in the canvas always appears circular on screen
+    float target_aspect = target_size.x / target_size.y;
+    float canvas_aspect = canvas_size.x / canvas_size.y;
+    float ratio = target_aspect / canvas_aspect;
+
+    if (ratio > 1.0) {
+        // Render target is wider than canvas: stretch x range (pillarbox)
+        ndc.x *= ratio;
+    } else {
+        // Render target is taller than canvas: stretch y range (letterbox)
+        ndc.y /= ratio;
+    }
+
+    // Apply zoom and pan
+    vec2 canvas_uv = ndc / (2.0 * zoom) + camera_center;
+
+    // Outside canvas bounds -> black
+    if (canvas_uv.x < 0.0 || canvas_uv.x > 1.0 ||
+        canvas_uv.y < 0.0 || canvas_uv.y > 1.0) {
+        fragColor = vec4(0.2, 0.2, 0.2, 1.0);
+        return;
+    }
+
+    ivec2 size = textureSize(grid_tex, 0);
+    ivec2 cell = ivec2(floor(canvas_uv * vec2(size)));
+
+    if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, size))) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    uint id = texelFetch(grid_tex, cell, 0).r;
+    if (id == 0u) {
+        fragColor = vec4(0.05, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    // MINO_STRUCT
+    float hue = minos[id].hue;
+    fragColor = vec4(hsv2rgb(vec3(hue, 0.8, 1.0)), 1.0);
+}
