@@ -144,7 +144,7 @@ Possible extensions:
 ## For Future Claudes
 
 When working on this project:
-1. The engine (`engine/`) must stay free of graphics imports. `render/` depends on `engine/`, never the reverse.
+1. The engine (`engine/`) must stay free of graphics imports. `render/` depends on `engine/`, never the reverse. Engine should also remain free of UI coupling. It should be a standalone import that we control/visualize/interact with but that should be capable of functioning on its own.
 2. IDs start at 1, never repeat, and directly index the SSBO. Don't add an indirection table.
 3. Grid convention is `_grid[x, y]` -- x is the first axis. This is intentional (math convention), not a bug. The grid is uploaded transposed (`_grid.T.tobytes()`) so GLSL `texelFetch(x, y)` works correctly.
 4. The adjacency graph is symmetric. Every method that modifies it must maintain symmetry.

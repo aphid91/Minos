@@ -1,5 +1,5 @@
 # Minos -- Rendering Implementation Spec
-
+#IMPORTANT: THIS IMPLEMENTATION HAS BEEN COMPLETED. THIS DOCUMENT EXISTS ONLY AS A RECORD OF OUR GOALS AND THE PROCESS WE USED
 ## Goal
 
 Add GPU rendering to the Minos engine. The grid is rendered as a single fullscreen quad through a fragment shader that samples the grid texture, looks up each mino's data in an SSBO, and outputs a color. Empty cells render black. Mino cells render as `hsv2rgb(vec3(hue, 0.8, 1.0))`.
