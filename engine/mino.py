@@ -3,7 +3,7 @@ import random
 import numpy as np
 from .transform import Transform
 
-MAX_MINOS = 10000
+MAX_MINOS = 12000
 
 
 class IdProvider:

@@ -4,7 +4,7 @@ from ui import UIBase
 from engine import MinoBoard, Mino, Transform, SelectionBoard
 from render import GridRenderer
 
-CLICK_DRAG_THRESHOLD_PX = 6
+CLICK_DRAG_THRESHOLD_PX = 60
 
 
 def _rect_symmetric_diff(old_rect, new_rect):
@@ -96,7 +96,12 @@ class Orchestrator:
 
         # Domino adjacent to the T-piece
         d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
-        self.board.add(Mino(d_shape, Transform(2, 3)))
+        self.board.add(Mino(d_shape, Transform(4, 6)))
+        i_shape = np.array([[0, 0], [1, 0],[2, 0], [3, 0]], dtype=np.int32)
+        for i in range(100):
+            for j in range(100):
+                self.board.add(Mino(i_shape,Transform(10+4*i,10+j)))
+
 
     def _canvas_size(self) -> tuple[float, float]:
         return (float(self.board.width), float(self.board.height))
@@ -134,7 +139,7 @@ class Orchestrator:
         if self.mode == "move":
             if key == glfw.KEY_R:
                 if self.anchor_cell is not None:
-                    direction = -1 if (mods & glfw.MOD_SHIFT) else 1
+                    direction = 1 if (mods & glfw.MOD_SHIFT) else -1
                     self.selection.rotate(
                         self.anchor_cell[0], self.anchor_cell[1], direction
                     )

@@ -1,5 +1,5 @@
 # Minos -- Selection and Move-Mode Spec
-
+#IMPORTANT: THIS IMPLEMENTATION HAS BEEN COMPLETED. THIS DOCUMENT EXISTS ONLY AS A RECORD OF OUR GOALS AND THE PROCESS WE USED
 ## Goal
 
 Add interactive selection and movement of minos. The user can left-click to toggle individual mino selection, left-click-drag to box-select, right-click to enter "move mode" where the selection follows the mouse, rotate the selection with R/Shift+R, attempt placement with another right-click, and delete the selection with X.
