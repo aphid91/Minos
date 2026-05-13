@@ -1,7 +1,9 @@
-"""Minimal ImGui + GLFW integration for Minos.
+"""ImGui + GLFW integration for Minos.
 
-Adapted from examples/ui_base.py. Creates the imgui context, sets up the
-glfw_backend renderer, wires GLFW callbacks through imgui, and enables docking.
+Pure plumbing layer: creates the imgui context, sets up the glfw_backend
+renderer, wires GLFW callbacks, and enables docking.  App-specific windows
+(viewport, board info, future inventory, etc.) are drawn by their own modules;
+this file just provides the frame lifecycle and callback routing.
 """
 
 import glfw
@@ -10,19 +12,13 @@ from imgui_bundle.python_backends import glfw_backend
 
 
 class UIBase:
-    """Minimal imgui/glfw integration — no app-specific logic."""
+    """Minimal imgui/glfw integration — routes events, owns no app state."""
 
     def __init__(self, window):
         self.window = window
-        self.board = None       # set via bind()
-        self.renderer = None    # set via bind()
-        self.orchestrator = None  # set via bind()
-
-        # Viewport state (read by Orchestrator for camera input + resize)
-        self.viewport_focused = False
-        self.viewport_size = (800, 600)
-        self.viewport_hovered = False
-        self.viewport_mouse = (0.0, 0.0)  # mouse pos relative to viewport image
+        self.board = None          # set via bind()
+        self.orchestrator = None   # set via bind()
+        self.viewport = None       # set via bind()
 
         # ── ImGui context & renderer ──────────────────────────────
         imgui.create_context()
@@ -58,7 +54,6 @@ class UIBase:
     def _on_cursor_pos(self, window, xpos, ypos):
         if self._imgui_cursor_cb:
             self._imgui_cursor_cb(window, xpos, ypos)
-        self.on_cursor_pos(window, xpos, ypos)
 
     def _on_scroll(self, window, xoffset, yoffset):
         if self._imgui_scroll_cb:
@@ -73,49 +68,35 @@ class UIBase:
     def _on_char(self, window, char):
         if self._imgui_char_cb:
             self._imgui_char_cb(window, char)
-        self.on_char(window, char)
 
     def _on_framebuffer_size(self, window, width, height):
-        self.on_framebuffer_size(window, width, height)
+        pass
 
     # ── App binding ───────────────────────────────────────────────
 
-    def bind(self, board, renderer=None, orchestrator=None):
-        """Store references to board, renderer, and orchestrator for display."""
+    def bind(self, board, orchestrator=None, viewport=None):
+        """Store references needed for rendering and event routing."""
         self.board = board
-        self.renderer = renderer
         self.orchestrator = orchestrator
+        self.viewport = viewport
 
-    # ── Override hooks (no-ops by default) ────────────────────────
+    # ── Event routing ─────────────────────────────────────────────
 
     def on_mouse_button(self, window, button, action, mods):
-
-        if not self.viewport_hovered:
-            return
-        if self.orchestrator:
-            self.orchestrator.on_mouse_button(button, action, mods)
-
-        #in case we want to have non-imgui interaction that should be blocked by imgui overlay
-        #if imgui.get_io().want_capture_mouse:
-        #    return
-
-    def on_cursor_pos(self, window, xpos, ypos):
-        pass
+        # Route to viewport (which checks viewport_hovered internally)
+        if self.viewport:
+            self.viewport.on_mouse_button(button, action, mods)
 
     def on_scroll(self, window, xoffset, yoffset):
-        pass
+        # Route to viewport (which checks viewport_hovered internally)
+        if self.viewport:
+            self.viewport.on_scroll(yoffset)
 
     def on_key(self, window, key, scancode, action, mods):
         if imgui.get_io().want_capture_keyboard:
             return
         if self.orchestrator:
             self.orchestrator.on_key(key, action, mods)
-
-    def on_char(self, window, char):
-        pass
-
-    def on_framebuffer_size(self, window, width, height):
-        pass
 
     # ── Frame helpers ─────────────────────────────────────────────
 
@@ -131,31 +112,9 @@ class UIBase:
         self._begin_frame()
         imgui.dock_space_over_viewport()
 
-        # ── Viewport panel ────────────────────────────────────────
-        imgui.begin("Viewport")
-        self.viewport_focused = imgui.is_window_focused()
-        avail = imgui.get_content_region_avail()
-        self.viewport_size = (int(avail.x), int(avail.y))
-
-        if self.renderer and self.viewport_size[0] > 0 and self.viewport_size[1] > 0:
-            tex_id = self.renderer.camera.render_target.glo
-            imgui.image(
-                imgui.ImTextureRef(tex_id),
-                imgui.ImVec2(avail.x, avail.y),
-                imgui.ImVec2(0, 1),  # UV0: flip Y (OpenGL -> ImGui)
-                imgui.ImVec2(1, 0),  # UV1
-            )
-            # Compute viewport-relative mouse position
-            self.viewport_hovered = imgui.is_item_hovered()
-            image_min = imgui.get_item_rect_min()
-            mouse_screen = imgui.get_mouse_pos()
-            self.viewport_mouse = (
-                mouse_screen.x - image_min.x,
-                mouse_screen.y - image_min.y,
-            )
-        else:
-            self.viewport_hovered = False
-        imgui.end()
+        # ── Viewport panel (delegated) ────────────────────────────
+        if self.viewport:
+            self.viewport.frame()
 
         # ── Board Info panel ──────────────────────────────────────
         imgui.begin("Board Info")

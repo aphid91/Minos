@@ -6,6 +6,7 @@ uniform vec2 camera_center;  // camera look-at in canvas UV space
 uniform float zoom;           // 1.0 = default, >1 = zoomed in
 uniform vec2 canvas_size;     // grid texture dimensions in pixels
 uniform vec2 target_size;     // render target dimensions in pixels
+uniform vec4 selection_box;   // (x0, y0, x1, y1) in grid-cell coords; vec4(0) = inactive
 
 // MINO_STRUCT
 struct Mino {
@@ -77,5 +78,41 @@ void main() {
         fragColor = vec4(hsv2rgb(vec3(hue, 0.8, 1.0)), 1.0);
     } else {
         fragColor = vec4(0.05, 0.0, 0.0, 1.0);
+    }
+
+    // ── Selection box frame overlay ────────────────────────────────
+    if (selection_box != vec4(0.0)) {
+        // Fragment position in cell-space (fractional)
+        vec2 cell_f = canvas_uv * vec2(size);
+
+        // Box boundaries
+        float bx0 = selection_box.x;
+        float by0 = selection_box.y;
+        float bx1 = selection_box.z;
+        float by1 = selection_box.w;
+
+        // Convert 1 screen pixel to cell-space units
+        // pixel -> NDC: 2/target_size, NDC -> canvas: 1/(2*zoom), canvas -> cell: size
+        vec2 cell_per_px = vec2(size) / (target_size * zoom);
+        // Apply same aspect correction as the main transform
+        if (ratio > 1.0) {
+            cell_per_px.x *= ratio;
+        } else {
+            cell_per_px.y /= ratio;
+        }
+        vec2 hw = cell_per_px * 1.0;  // half-width of 1px line in cell units
+
+        bool on_left   = cell_f.x >= bx0 - hw.x && cell_f.x <= bx0 + hw.x
+                       && cell_f.y >= by0 && cell_f.y <= by1;
+        bool on_right  = cell_f.x >= bx1 - hw.x && cell_f.x <= bx1 + hw.x
+                       && cell_f.y >= by0 && cell_f.y <= by1;
+        bool on_top    = cell_f.y >= by0 - hw.y && cell_f.y <= by0 + hw.y
+                       && cell_f.x >= bx0 && cell_f.x <= bx1;
+        bool on_bottom = cell_f.y >= by1 - hw.y && cell_f.y <= by1 + hw.y
+                       && cell_f.x >= bx0 && cell_f.x <= bx1;
+
+        if (on_left || on_right || on_top || on_bottom) {
+            fragColor = vec4(1.0, 1.0, 1.0, 1.0);
+        }
     }
 }

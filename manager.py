@@ -1,10 +1,11 @@
 import glfw
 import numpy as np
 from ui import UIBase
+from viewport import ViewportWindow
 from engine import MinoBoard, Mino, Transform, SelectionBoard
 from render import GridRenderer
 
-CLICK_DRAG_THRESHOLD_PX = 60
+CLICK_DRAG_THRESHOLD_PX = 4
 
 
 def _rect_symmetric_diff(old_rect, new_rect):
@@ -72,15 +73,20 @@ class Orchestrator:
         self.last_mouse_cell: tuple[int, int] | None = None
         self.drag_covered: dict[int, int] | None = None
         self.drag_prev_rect: tuple[int, int, int, int] | None = None
+        self.drag_move: bool = False          # True when move mode entered via left-drag
+        self.down_on_selected: bool = False   # True when left-mouse-down hit a selected mino
 
         # Renderer
         w, h = glfw.get_framebuffer_size(window)
         viewport_size = (max(w, 1), max(h, 1))
         self.renderer = GridRenderer(ctx, self.board, self.selection, viewport_size)
 
-        # UI (needs renderer for viewport display)
+        # Viewport window (owns hovered/focused state, routes mouse/scroll)
+        self.viewport = ViewportWindow(self.renderer, self)
+
+        # UI (pure imgui plumbing — delegates viewport panel to ViewportWindow)
         self.ui = UIBase(window)
-        self.ui.bind(self.board, self.renderer, self)
+        self.ui.bind(self.board, orchestrator=self, viewport=self.viewport)
 
         self._seed_demo()
 
@@ -111,10 +117,10 @@ class Orchestrator:
             screen_pos[0], screen_pos[1], self._canvas_size()
         )
 
-    # ── Event handlers (called from UI callbacks) ─────────────────
+    # ── Event handlers (called from viewport / UI callbacks) ──────
 
     def on_mouse_button(self, button: int, action: int, mods: int):
-        vp_mouse = self.ui.viewport_mouse
+        vp_mouse = self.viewport.viewport_mouse
 
         if self.mode == "select":
             if button == glfw.MOUSE_BUTTON_LEFT:
@@ -128,7 +134,11 @@ class Orchestrator:
                     self._select_right_down(vp_mouse)
 
         elif self.mode == "move":
-            if button == glfw.MOUSE_BUTTON_RIGHT:
+            if button == glfw.MOUSE_BUTTON_LEFT:
+                if action == glfw.RELEASE and self.drag_move:
+                    # End drag-initiated move: minos stay selected
+                    self._exit_move_mode()
+            elif button == glfw.MOUSE_BUTTON_RIGHT:
                 if action == glfw.PRESS:
                     self._move_right_down()
 
@@ -136,16 +146,29 @@ class Orchestrator:
         if action != glfw.PRESS:
             return
 
-        if self.mode == "move":
-            if key == glfw.KEY_R:
-                if self.anchor_cell is not None:
-                    direction = 1 if (mods & glfw.MOD_SHIFT) else -1
-                    self.selection.rotate(
-                        self.anchor_cell[0], self.anchor_cell[1], direction
-                    )
+        # Rotation: works whenever selection is non-empty, in any mode
+        if key == glfw.KEY_R and len(self.selection) > 0:
+            direction = 1 if (mods & glfw.MOD_SHIFT) else -1
+            # In move mode use the tracking anchor; otherwise use cursor position
+            if self.anchor_cell is not None:
+                ax, ay = self.anchor_cell
+            else:
+                vp_mouse = self.viewport.viewport_mouse
+                ax, ay = self._screen_to_grid(vp_mouse)
+            self.selection.rotate(ax, ay, direction)
+            return
 
-            elif key == glfw.KEY_X:
-                self._delete_selection()
+        # Delete selection: works whenever selection is non-empty
+        if key == glfw.KEY_X and len(self.selection) > 0:
+            self._delete_selection()
+
+    def on_scroll(self, yoffset: float):
+        """Zoom centered on cursor."""
+        zoom_factor = 1.1 ** yoffset
+        vp_mouse = self.viewport.viewport_mouse
+        self.renderer.camera.zoom_at_cursor(
+            vp_mouse[0], vp_mouse[1], self._canvas_size(), zoom_factor
+        )
 
     # ── Select mode handlers ──────────────────────────────────────
 
@@ -153,6 +176,15 @@ class Orchestrator:
         self.mouse_down_pos = vp_mouse
         self.drag_covered = {}
         self.drag_prev_rect = None
+
+        # Check if click landed on a selected mino (for drag-to-move)
+        cell = self._screen_to_grid(vp_mouse)
+        cx, cy = cell
+        if (0 <= cx < self.board.width and 0 <= cy < self.board.height
+                and int(self.selection._grid[cx, cy]) != 0):
+            self.down_on_selected = True
+        else:
+            self.down_on_selected = False
 
     def _select_left_up(self, vp_mouse: tuple[float, float]):
         if self.mouse_down_pos is None:
@@ -170,50 +202,77 @@ class Orchestrator:
         self.mouse_down_pos = None
         self.drag_covered = None
         self.drag_prev_rect = None
+        self.down_on_selected = False
 
     def _handle_click(self, vp_mouse: tuple[float, float]):
         cell = self._screen_to_grid(vp_mouse)
         cx, cy = cell
 
-        # Out of bounds or empty space: clear selection
+        # Out of bounds: try to deselect all
         if not (0 <= cx < self.board.width and 0 <= cy < self.board.height):
             self._deselect_all()
             return
 
-        grid_id = int(self.board._grid[cx, cy])
+        sel_id = int(self.selection._grid[cx, cy])
+        board_id = int(self.board._grid[cx, cy])
 
-        if grid_id == 0:
-            # Clicked empty space: clear selection
-            self._deselect_all()
+        if sel_id != 0:
+            # Clicked a selected mino: try to deselect (place back on board)
+            mino = self.selection._minos[sel_id]
+            self.selection.remove(mino)
+            if not self.board.add(mino):
+                # Conflict: can't place back — return to selection
+                self.selection.add(mino)
+        elif board_id != 0:
+            # Clicked a board mino: try to select
+            mino = self.board._minos.get(board_id)
+            if mino is None:
+                return
+            if self._mino_overlaps_selection(mino):
+                return  # reject: overlaps with already-selected minos
+            removed = self.board.remove(board_id)
+            if removed is not None:
+                self.selection.add(removed)
         else:
-            # Toggle selection of the clicked mino
-            if grid_id in self.selection:
-                # Deselect: move back to board
-                mino = self.selection._minos[grid_id]
-                self.selection.remove(mino)
-                self.board.add(mino)
-            else:
-                # Select: move from board to selection
-                mino = self.board.remove(grid_id)
-                if mino is not None:
-                    self.selection.add(mino)
+            # Clicked empty space: deselect all
+            self._deselect_all()
 
     def _handle_drag_release(self):
-        # Place all currently-selected minos back (they haven't moved)
+        # Try to place all currently-selected minos back
         self._deselect_all()
 
         # Select minos covered by the drag rectangle
         if self.drag_covered:
             for mino_id in list(self.drag_covered.keys()):
-                mino = self.board.remove(mino_id)
-                if mino is not None:
-                    self.selection.add(mino)
+                mino = self.board._minos.get(mino_id)
+                if mino is None:
+                    continue
+                # Check overlap with minos that couldn't be deselected
+                if self._mino_overlaps_selection(mino):
+                    continue
+                removed = self.board.remove(mino_id)
+                if removed is not None:
+                    self.selection.add(removed)
 
     def _deselect_all(self):
-        """Place all selected minos back onto the board."""
+        """Try to place all selected minos back onto the board.
+
+        Minos that can't be placed (overlap conflict) remain selected.
+        """
         for mino in list(self.selection._minos.values()):
             self.selection.remove(mino)
-            self.board.add(mino)
+            if not self.board.add(mino):
+                # Conflict: can't place back — return to selection
+                self.selection.add(mino)
+
+    def _mino_overlaps_selection(self, mino) -> bool:
+        """Check if any of mino's world cells overlap with the selection grid."""
+        cells = mino.world_cells()
+        for x, y in cells:
+            if 0 <= x < self.board.width and 0 <= y < self.board.height:
+                if self.selection._grid[x, y] != 0:
+                    return True
+        return False
 
     def _select_right_down(self, vp_mouse: tuple[float, float]):
         if len(self.selection) == 0:
@@ -225,25 +284,22 @@ class Orchestrator:
     # ── Move mode handlers ────────────────────────────────────────
 
     def _move_right_down(self):
-        """Attempt to place all selected minos back on the board."""
-        for mino in list(self.selection._minos.values()):
-            if self.board.add(mino):
-                self.selection.remove(mino)
-
-        if len(self.selection) == 0:
-            self._exit_move_mode()
+        """Exit move mode. Selection stays intact — user deselects manually."""
+        self._exit_move_mode()
 
     def _delete_selection(self):
         """Delete all selected minos, releasing their IDs."""
         for mino in list(self.selection._minos.values()):
             mino.release()
         self.selection.clear()
-        self._exit_move_mode()
+        if self.mode == "move":
+            self._exit_move_mode()
 
     def _exit_move_mode(self):
         self.mode = "select"
         self.anchor_cell = None
         self.last_mouse_cell = None
+        self.drag_move = False
 
     # ── Per-frame update ──────────────────────────────────────────
 
@@ -252,12 +308,27 @@ class Orchestrator:
         if self.mouse_down_pos is None or self.drag_covered is None:
             return
 
-        vp_mouse = self.ui.viewport_mouse
+        vp_mouse = self.viewport.viewport_mouse
         dx = abs(vp_mouse[0] - self.mouse_down_pos[0])
         dy = abs(vp_mouse[1] - self.mouse_down_pos[1])
         if dx <= CLICK_DRAG_THRESHOLD_PX and dy <= CLICK_DRAG_THRESHOLD_PX:
             return  # Still ambiguous click vs drag
 
+        # ── Drag threshold just exceeded ──
+        # If the down position was on a selected mino, enter drag-to-move
+        if self.down_on_selected:
+            anchor = self._screen_to_grid(self.mouse_down_pos)
+            self.anchor_cell = anchor
+            self.last_mouse_cell = anchor
+            self.mode = "move"
+            self.drag_move = True
+            self.down_on_selected = False
+            self.mouse_down_pos = None
+            self.drag_covered = None
+            self.drag_prev_rect = None
+            return
+
+        # ── Normal box-select drag ──
         # Compute current drag rectangle in grid coords
         corner_a = self._screen_to_grid(self.mouse_down_pos)
         corner_b = self._screen_to_grid(vp_mouse)
@@ -304,7 +375,7 @@ class Orchestrator:
         if self.last_mouse_cell is None:
             return
 
-        vp_mouse = self.ui.viewport_mouse
+        vp_mouse = self.viewport.viewport_mouse
         current_cell = self._screen_to_grid(vp_mouse)
         dx = current_cell[0] - self.last_mouse_cell[0]
         dy = current_cell[1] - self.last_mouse_cell[1]
@@ -319,8 +390,8 @@ class Orchestrator:
 
     def frame(self, dt):
         # Camera input handling
-        viewport_focused = self.ui.viewport_focused
-        viewport_size = self.ui.viewport_size
+        viewport_focused = self.viewport.viewport_focused
+        viewport_size = self.viewport.viewport_size
         if viewport_size[0] > 0 and viewport_size[1] > 0:
             self.renderer.camera.update(self.window, dt, viewport_focused, viewport_size)
 
@@ -335,8 +406,14 @@ class Orchestrator:
         elif self.mode == "move":
             self._update_move()
 
+        # Compute selection box for shader overlay
+        selection_box = (0.0, 0.0, 0.0, 0.0)
+        if self.mode == "select" and self.drag_prev_rect is not None:
+            r = self.drag_prev_rect
+            selection_box = (float(r[0]), float(r[1]), float(r[2]), float(r[3]))
+
         # Render grid to offscreen framebuffer
-        self.renderer.render()
+        self.renderer.render(selection_box=selection_box)
 
         # Restore default framebuffer for ImGui
         self.ctx.screen.use()

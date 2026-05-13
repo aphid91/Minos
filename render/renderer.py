@@ -40,7 +40,7 @@ class GridRenderer:
         # Camera owns the render target framebuffer
         self.camera = Camera(ctx, viewport_size)
 
-    def render(self):
+    def render(self, selection_box=(0.0, 0.0, 0.0, 0.0)):
         """Upload dirty data and render the grid through the camera."""
         # Upload grid if dirty
         if self.board._grid_dirty:
@@ -59,7 +59,7 @@ class GridRenderer:
 
         # Render through camera (pan/zoom/aspect + grid lookup in one pass)
         self.camera.render_grid(self.grid_texture, self.selection_grid_texture,
-                                self.mino_ssbo)
+                                self.mino_ssbo, selection_box=selection_box)
 
     def reload(self):
         """Hot-reload shaders."""

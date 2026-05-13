@@ -98,12 +98,40 @@ class Camera:
         if glfw.get_key(window, glfw.KEY_S) == glfw.PRESS:
             self.center_y -= pan_y
 
-        # Zoom
-        if glfw.get_key(window, glfw.KEY_E) == glfw.PRESS:
-            self.zoom *= 1.0 + ZOOM_SPEED * dt
-        if glfw.get_key(window, glfw.KEY_Q) == glfw.PRESS:
-            self.zoom *= 1.0 - ZOOM_SPEED * dt
-            self.zoom = max(self.zoom, 0.01)  # prevent negative/zero zoom
+        # Zoom: now handled by scroll wheel via zoom_at_cursor()
+
+    def zoom_at_cursor(self, screen_x: float, screen_y: float,
+                       canvas_size: tuple[float, float], zoom_factor: float):
+        """Zoom in/out keeping the grid cell under (screen_x, screen_y) fixed.
+
+        zoom_factor > 1.0 zooms in, < 1.0 zooms out.
+        """
+        tw, th = float(self.target_dimensions[0]), float(self.target_dimensions[1])
+        cw, ch = float(canvas_size[0]), float(canvas_size[1])
+
+        # Compute aspect-corrected NDC at cursor position
+        uv_x = screen_x / tw
+        uv_y = 1.0 - screen_y / th
+        ndc_x = (uv_x - 0.5) * 2.0
+        ndc_y = (uv_y - 0.5) * 2.0
+
+        target_aspect = tw / th
+        canvas_aspect = cw / ch
+        ratio = target_aspect / canvas_aspect
+        if ratio > 1.0:
+            ndc_x *= ratio
+        else:
+            ndc_y /= ratio
+
+        old_zoom = self.zoom
+        new_zoom = self.zoom * zoom_factor
+        new_zoom = max(new_zoom, 0.01)
+
+        # Adjust center so the same canvas_uv stays under the cursor
+        # From: canvas_uv = ndc / (2*zoom) + center
+        self.center_x += ndc_x * (1.0 / (2.0 * old_zoom) - 1.0 / (2.0 * new_zoom))
+        self.center_y += ndc_y * (1.0 / (2.0 * old_zoom) - 1.0 / (2.0 * new_zoom))
+        self.zoom = new_zoom
 
     def screen_to_grid(self, screen_x: float, screen_y: float,
                        canvas_size: tuple[float, float]) -> tuple[int, int]:
@@ -147,7 +175,8 @@ class Camera:
 
         return (cell_x, cell_y)
 
-    def render_grid(self, grid_texture, selection_grid_texture, mino_ssbo):
+    def render_grid(self, grid_texture, selection_grid_texture, mino_ssbo,
+                    selection_box=(0.0, 0.0, 0.0, 0.0)):
         """Render the grid to the camera framebuffer with pan/zoom/aspect correction."""
         if self.program is None or self.vao is None:
             return
@@ -161,6 +190,7 @@ class Camera:
         tryset(self.program, 'zoom', self.zoom)
         tryset(self.program, 'canvas_size', (float(grid_texture.size[0]), float(grid_texture.size[1])))
         tryset(self.program, 'target_size', (float(self.target_dimensions[0]), float(self.target_dimensions[1])))
+        tryset(self.program, 'selection_box', selection_box)
 
         grid_texture.use(location=0)
         selection_grid_texture.use(location=1)
