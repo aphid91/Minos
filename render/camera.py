@@ -1,3 +1,4 @@
+import math
 import os
 
 import glfw
@@ -104,7 +105,49 @@ class Camera:
             self.zoom *= 1.0 - ZOOM_SPEED * dt
             self.zoom = max(self.zoom, 0.01)  # prevent negative/zero zoom
 
-    def render_grid(self, grid_texture, mino_ssbo):
+    def screen_to_grid(self, screen_x: float, screen_y: float,
+                       canvas_size: tuple[float, float]) -> tuple[int, int]:
+        """Convert viewport-pixel coords to grid cell coords.
+
+        screen_x, screen_y: mouse position relative to the viewport image,
+            ranging over [0, target_size]. Y=0 is top of viewport.
+        canvas_size: (grid_width, grid_height) in cells.
+
+        Returns (cell_x, cell_y). May be out of bounds.
+        """
+        tw, th = float(self.target_dimensions[0]), float(self.target_dimensions[1])
+        cw, ch = float(canvas_size[0]), float(canvas_size[1])
+
+        # Normalize to [0, 1] then to NDC [-1, 1]
+        # The imgui image is displayed with UV0=(0,1) UV1=(1,0), flipping Y.
+        # So screen_y=0 (top of image) corresponds to uv.y=1, screen_y=th to uv.y=0.
+        uv_x = screen_x / tw
+        uv_y = 1.0 - screen_y / th  # flip Y to match shader convention
+
+        ndc_x = (uv_x - 0.5) * 2.0
+        ndc_y = (uv_y - 0.5) * 2.0
+
+        # Aspect ratio correction (same logic as shader)
+        target_aspect = tw / th
+        canvas_aspect = cw / ch
+        ratio = target_aspect / canvas_aspect
+
+        if ratio > 1.0:
+            ndc_x *= ratio
+        else:
+            ndc_y /= ratio
+
+        # Invert zoom and pan
+        canvas_uv_x = ndc_x / (2.0 * self.zoom) + self.center_x
+        canvas_uv_y = ndc_y / (2.0 * self.zoom) + self.center_y
+
+        # Convert to cell coordinates
+        cell_x = math.floor(canvas_uv_x * cw)
+        cell_y = math.floor(canvas_uv_y * ch)
+
+        return (cell_x, cell_y)
+
+    def render_grid(self, grid_texture, selection_grid_texture, mino_ssbo):
         """Render the grid to the camera framebuffer with pan/zoom/aspect correction."""
         if self.program is None or self.vao is None:
             return
@@ -113,11 +156,13 @@ class Camera:
 
         # Camera uniforms
         tryset(self.program, 'grid_tex', 0)
+        tryset(self.program, 'selection_grid_tex', 1)
         tryset(self.program, 'camera_center', (self.center_x, self.center_y))
         tryset(self.program, 'zoom', self.zoom)
         tryset(self.program, 'canvas_size', (float(grid_texture.size[0]), float(grid_texture.size[1])))
         tryset(self.program, 'target_size', (float(self.target_dimensions[0]), float(self.target_dimensions[1])))
 
         grid_texture.use(location=0)
+        selection_grid_texture.use(location=1)
         mino_ssbo.bind_to_storage_buffer(0)
         self.vao.render(moderngl.TRIANGLES)

@@ -11,18 +11,25 @@ class IdProvider:
 
     def __init__(self):
         self._next: int = 1
+        self._free: list[int] = []
 
     def next_id(self) -> int:
+        if self._free:
+            return self._free.pop()
         if self._next >= MAX_MINOS:
             raise RuntimeError(
-                f"Cannot issue mino ID {self._next}: would exceed MAX_MINOS ({MAX_MINOS})"
+                "MAX_MINOS pool exhausted; no IDs available to assign"
             )
         id_ = self._next
         self._next += 1
         return id_
 
+    def release(self, id: int) -> None:
+        self._free.append(id)
+
     def reset(self):
         self._next = 1
+        self._free.clear()
 
 
 # Module-level singleton — every Mino draws from the same pool.
@@ -46,6 +53,10 @@ class Mino:
     @property
     def id(self) -> int:
         return self._id
+
+    def release(self) -> None:
+        """Return this mino's ID to the pool. The object is dead after this call."""
+        id_provider.release(self._id)
 
     def world_cells(self) -> np.ndarray:
         """Return Nx2 array of this mino's cells in world coordinates."""

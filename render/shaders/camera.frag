@@ -1,6 +1,7 @@
 #version 430 core
 
 uniform usampler2D grid_tex;
+uniform usampler2D selection_grid_tex;
 uniform vec2 camera_center;  // camera look-at in canvas UV space
 uniform float zoom;           // 1.0 = default, >1 = zoomed in
 uniform vec2 canvas_size;     // grid texture dimensions in pixels
@@ -61,13 +62,20 @@ void main() {
         return;
     }
 
-    uint id = texelFetch(grid_tex, cell, 0).r;
-    if (id == 0u) {
-        fragColor = vec4(0.05, 0.0, 0.0, 1.0);
-        return;
-    }
+    uint board_id = texelFetch(grid_tex, cell, 0).r;
+    uint sel_id   = texelFetch(selection_grid_tex, cell, 0).r;
 
-    // MINO_STRUCT
-    float hue = minos[id].hue;
-    fragColor = vec4(hsv2rgb(vec3(hue, 0.8, 1.0)), 1.0);
+    if (sel_id != 0u) {
+        // MINO_STRUCT
+        float hue = minos[sel_id].hue;
+        vec3 base = hsv2rgb(vec3(hue, 0.8, 1.0));
+        vec3 tint = (board_id != 0u) ? vec3(1.0, 0.0, 0.0) : vec3(1.0, 1.0, 1.0);
+        fragColor = vec4(mix(base, tint, 0.6), 1.0);
+    } else if (board_id != 0u) {
+        // MINO_STRUCT
+        float hue = minos[board_id].hue;
+        fragColor = vec4(hsv2rgb(vec3(hue, 0.8, 1.0)), 1.0);
+    } else {
+        fragColor = vec4(0.05, 0.0, 0.0, 1.0);
+    }
 }

@@ -2,18 +2,21 @@ import moderngl
 
 from engine.mino import MAX_MINOS
 from engine.board import MinoBoard
+from engine.selection_board import SelectionBoard
 from .camera import Camera
 
 
 class GridRenderer:
     """Top-level GPU renderer for the MinoBoard grid.
 
-    Owns the grid texture, mino SSBO, and camera. Constructed by the Manager.
+    Owns the grid texture, selection grid texture, mino SSBO, and camera.
     """
 
-    def __init__(self, ctx: moderngl.Context, board: MinoBoard, viewport_size: tuple[int, int]):
+    def __init__(self, ctx: moderngl.Context, board: MinoBoard,
+                 selection: SelectionBoard, viewport_size: tuple[int, int]):
         self.ctx = ctx
         self.board = board
+        self.selection = selection
 
         # Grid texture: uint32, one component per cell
         self.grid_texture = ctx.texture(
@@ -22,6 +25,14 @@ class GridRenderer:
             dtype='u4'
         )
         self.grid_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+
+        # Selection grid texture: same format/size
+        self.selection_grid_texture = ctx.texture(
+            size=(board.width, board.height),
+            components=1,
+            dtype='u4'
+        )
+        self.selection_grid_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
         # MINO_STRUCT
         self.mino_ssbo = ctx.buffer(reserve=MAX_MINOS * 4)
@@ -36,13 +47,19 @@ class GridRenderer:
             self.grid_texture.write(self.board._grid.T.tobytes())
             self.board._grid_dirty = False
 
+        # Upload selection grid if dirty
+        if self.selection._grid_dirty:
+            self.selection_grid_texture.write(self.selection._grid.T.tobytes())
+            self.selection._grid_dirty = False
+
         # Upload mino data if dirty
         if self.board._mino_data_dirty:
             self.mino_ssbo.write(self.board._mino_data.tobytes())
             self.board._mino_data_dirty = False
 
         # Render through camera (pan/zoom/aspect + grid lookup in one pass)
-        self.camera.render_grid(self.grid_texture, self.mino_ssbo)
+        self.camera.render_grid(self.grid_texture, self.selection_grid_texture,
+                                self.mino_ssbo)
 
     def reload(self):
         """Hot-reload shaders."""

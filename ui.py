@@ -16,10 +16,13 @@ class UIBase:
         self.window = window
         self.board = None       # set via bind()
         self.renderer = None    # set via bind()
+        self.orchestrator = None  # set via bind()
 
         # Viewport state (read by Orchestrator for camera input + resize)
         self.viewport_focused = False
         self.viewport_size = (800, 600)
+        self.viewport_hovered = False
+        self.viewport_mouse = (0.0, 0.0)  # mouse pos relative to viewport image
 
         # ── ImGui context & renderer ──────────────────────────────
         imgui.create_context()
@@ -77,15 +80,24 @@ class UIBase:
 
     # ── App binding ───────────────────────────────────────────────
 
-    def bind(self, board, renderer=None):
-        """Store references to board and renderer for display."""
+    def bind(self, board, renderer=None, orchestrator=None):
+        """Store references to board, renderer, and orchestrator for display."""
         self.board = board
         self.renderer = renderer
+        self.orchestrator = orchestrator
 
     # ── Override hooks (no-ops by default) ────────────────────────
 
     def on_mouse_button(self, window, button, action, mods):
-        pass
+
+        if not self.viewport_hovered:
+            return
+        if self.orchestrator:
+            self.orchestrator.on_mouse_button(button, action, mods)
+
+        #in case we want to have non-imgui interaction that should be blocked by imgui overlay
+        #if imgui.get_io().want_capture_mouse:
+        #    return
 
     def on_cursor_pos(self, window, xpos, ypos):
         pass
@@ -96,6 +108,8 @@ class UIBase:
     def on_key(self, window, key, scancode, action, mods):
         if imgui.get_io().want_capture_keyboard:
             return
+        if self.orchestrator:
+            self.orchestrator.on_key(key, action, mods)
 
     def on_char(self, window, char):
         pass
@@ -131,6 +145,16 @@ class UIBase:
                 imgui.ImVec2(0, 1),  # UV0: flip Y (OpenGL -> ImGui)
                 imgui.ImVec2(1, 0),  # UV1
             )
+            # Compute viewport-relative mouse position
+            self.viewport_hovered = imgui.is_item_hovered()
+            image_min = imgui.get_item_rect_min()
+            mouse_screen = imgui.get_mouse_pos()
+            self.viewport_mouse = (
+                mouse_screen.x - image_min.x,
+                mouse_screen.y - image_min.y,
+            )
+        else:
+            self.viewport_hovered = False
         imgui.end()
 
         # ── Board Info panel ──────────────────────────────────────
