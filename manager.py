@@ -8,57 +8,6 @@ from render import GridRenderer
 CLICK_DRAG_THRESHOLD_PX = 4
 
 
-def _rect_symmetric_diff(old_rect, new_rect):
-    """Compute entered/exited cell regions between two axis-aligned rectangles.
-
-    Each rect is (x0, y0, x1, y1) half-open, or None.
-    Returns (exited_rects, entered_rects) where each is a list of
-    (x0, y0, x1, y1) half-open rectangles.
-    """
-    if old_rect is None:
-        if new_rect is None:
-            return [], []
-        return [], [new_rect]
-    if new_rect is None:
-        return [old_rect], []
-
-    ax0, ay0, ax1, ay1 = old_rect
-    bx0, by0, bx1, by1 = new_rect
-
-    # Check for disjoint rectangles
-    if ax0 >= bx1 or bx0 >= ax1 or ay0 >= by1 or by0 >= ay1:
-        return [old_rect], [new_rect]
-
-    # Intersection x-range (y-range not needed; top/bottom strips use edge bounds)
-    ix0 = max(ax0, bx0)
-    ix1 = min(ax1, bx1)
-
-    exited = []
-    entered = []
-
-    # Old strips not in new (parts of old rect outside intersection with new rect's bounds)
-    if ax0 < bx0:
-        exited.append((ax0, ay0, bx0, ay1))
-    if ax1 > bx1:
-        exited.append((bx1, ay0, ax1, ay1))
-    if ay0 < by0:
-        exited.append((ix0, ay0, ix1, by0))
-    if ay1 > by1:
-        exited.append((ix0, by1, ix1, ay1))
-
-    # New strips not in old (parts of new rect outside intersection with old rect's bounds)
-    if bx0 < ax0:
-        entered.append((bx0, by0, ax0, by1))
-    if bx1 > ax1:
-        entered.append((ax1, by0, bx1, by1))
-    if by0 < ay0:
-        entered.append((ix0, by0, ix1, ay0))
-    if by1 > ay1:
-        entered.append((ix0, ay1, ix1, by1))
-
-    return exited, entered
-
-
 class Orchestrator:
     def __init__(self, window, ctx):
         self.window = window
@@ -71,8 +20,7 @@ class Orchestrator:
         self.mouse_down_pos: tuple[float, float] | None = None
         self.anchor_cell: tuple[int, int] | None = None
         self.last_mouse_cell: tuple[int, int] | None = None
-        self.drag_covered: dict[int, int] | None = None
-        self.drag_prev_rect: tuple[int, int, int, int] | None = None
+        self.drag_rect: tuple[int, int, int, int] | None = None
         self.drag_move: bool = False          # True when move mode entered via left-drag
         self.down_on_selected: bool = False   # True when left-mouse-down hit a selected mino
 
@@ -174,8 +122,7 @@ class Orchestrator:
 
     def _select_left_down(self, vp_mouse: tuple[float, float]):
         self.mouse_down_pos = vp_mouse
-        self.drag_covered = {}
-        self.drag_prev_rect = None
+        self.drag_rect = None
 
         # Check if click landed on a selected mino (for drag-to-move)
         cell = self._screen_to_grid(vp_mouse)
@@ -200,8 +147,7 @@ class Orchestrator:
             self._handle_click(vp_mouse)
 
         self.mouse_down_pos = None
-        self.drag_covered = None
-        self.drag_prev_rect = None
+        self.drag_rect = None
         self.down_on_selected = False
 
     def _handle_click(self, vp_mouse: tuple[float, float]):
@@ -240,14 +186,17 @@ class Orchestrator:
     def _handle_drag_release(self):
         # Try to place all currently-selected minos back
         self._deselect_all()
-
         # Select minos covered by the drag rectangle
-        if self.drag_covered:
-            for mino_id in list(self.drag_covered.keys()):
+        if self.drag_rect is not None:
+            bx0, by0, bx1, by1 = self.drag_rect
+            # Collect unique mino IDs inside the rectangle
+            region = self.board._grid[bx0:bx1, by0:by1]
+            mino_ids = set(region[region != 0].flat)
+            for mino_id in mino_ids:
+                mino_id = int(mino_id)
                 mino = self.board._minos.get(mino_id)
                 if mino is None:
                     continue
-                # Check overlap with minos that couldn't be deselected
                 if self._mino_overlaps_selection(mino):
                     continue
                 removed = self.board.remove(mino_id)
@@ -304,8 +253,8 @@ class Orchestrator:
     # ── Per-frame update ──────────────────────────────────────────
 
     def _update_drag(self):
-        """Update drag rectangle coverage while left mouse is held."""
-        if self.mouse_down_pos is None or self.drag_covered is None:
+        """Update drag rectangle while left mouse is held."""
+        if self.mouse_down_pos is None:
             return
 
         vp_mouse = self.viewport.viewport_mouse
@@ -324,8 +273,7 @@ class Orchestrator:
             self.drag_move = True
             self.down_on_selected = False
             self.mouse_down_pos = None
-            self.drag_covered = None
-            self.drag_prev_rect = None
+            self.drag_rect = None
             return
 
         # ── Normal box-select drag ──
@@ -337,38 +285,13 @@ class Orchestrator:
         x1 = max(corner_a[0], corner_b[0]) + 1
         y1 = max(corner_a[1], corner_b[1]) + 1
 
-        # Clamp to board bounds for grid reads
+        # Clamp to board bounds
         bx0 = max(x0, 0)
         by0 = max(y0, 0)
         bx1 = min(x1, self.board.width)
         by1 = min(y1, self.board.height)
-        new_rect = (bx0, by0, bx1, by1)
 
-        if bx0 >= bx1 or by0 >= by1:
-            # Entire rect is off-board
-            exited, entered = _rect_symmetric_diff(self.drag_prev_rect, None)
-        else:
-            exited, entered = _rect_symmetric_diff(self.drag_prev_rect, new_rect)
-
-        # Process exited cells
-        for rx0, ry0, rx1, ry1 in exited:
-            for cx in range(max(rx0, 0), min(rx1, self.board.width)):
-                for cy in range(max(ry0, 0), min(ry1, self.board.height)):
-                    mid = int(self.board._grid[cx, cy])
-                    if mid != 0 and mid in self.drag_covered:
-                        self.drag_covered[mid] -= 1
-                        if self.drag_covered[mid] <= 0:
-                            del self.drag_covered[mid]
-
-        # Process entered cells
-        for rx0, ry0, rx1, ry1 in entered:
-            for cx in range(max(rx0, 0), min(rx1, self.board.width)):
-                for cy in range(max(ry0, 0), min(ry1, self.board.height)):
-                    mid = int(self.board._grid[cx, cy])
-                    if mid != 0:
-                        self.drag_covered[mid] = self.drag_covered.get(mid, 0) + 1
-
-        self.drag_prev_rect = new_rect if (bx0 < bx1 and by0 < by1) else None
+        self.drag_rect = (bx0, by0, bx1, by1) if bx0 < bx1 and by0 < by1 else None
 
     def _update_move(self):
         """Translate selection to follow the mouse each frame."""
@@ -408,8 +331,8 @@ class Orchestrator:
 
         # Compute selection box for shader overlay
         selection_box = (0.0, 0.0, 0.0, 0.0)
-        if self.mode == "select" and self.drag_prev_rect is not None:
-            r = self.drag_prev_rect
+        if self.mode == "select" and self.drag_rect is not None:
+            r = self.drag_rect
             selection_box = (float(r[0]), float(r[1]), float(r[2]), float(r[3]))
 
         # Render grid to offscreen framebuffer
