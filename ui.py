@@ -16,9 +16,11 @@ class UIBase:
 
     def __init__(self, window):
         self.window = window
-        self.board = None          # set via bind()
-        self.orchestrator = None   # set via bind()
-        self.viewport = None       # set via bind()
+        self.board = None              # set via bind()
+        self.orchestrator = None       # set via bind()
+        self.viewport = None           # set via bind()
+        self.inventory_window = None   # set via bind()
+        self.recipe_window = None      # set via bind()
 
         # ── ImGui context & renderer ──────────────────────────────
         imgui.create_context()
@@ -74,11 +76,14 @@ class UIBase:
 
     # ── App binding ───────────────────────────────────────────────
 
-    def bind(self, board, orchestrator=None, viewport=None):
+    def bind(self, board, orchestrator=None, viewport=None,
+             inventory_window=None, recipe_window=None):
         """Store references needed for rendering and event routing."""
         self.board = board
         self.orchestrator = orchestrator
         self.viewport = viewport
+        self.inventory_window = inventory_window
+        self.recipe_window = recipe_window
 
     # ── Event routing ─────────────────────────────────────────────
 
@@ -129,6 +134,14 @@ class UIBase:
         else:
             imgui.text("No board loaded.")
         imgui.end()
+
+        # ── Inventory panel ──────────────────────────────────────
+        if self.inventory_window:
+            self.inventory_window.frame()
+
+        # ── Recipe panel ─────────────────────────────────────────
+        if self.recipe_window:
+            self.recipe_window.frame()
 
         self._end_frame()
 

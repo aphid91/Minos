@@ -6,12 +6,14 @@ Minos is a Python prototype for an engine that renders and manipulates polyomino
 
 ## Current State
 
-**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species classes in `engine/`.
+**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, PlayerState classes in `engine/`.
 **Species**: Every Mino has a species (one of 7 tetrominos: I, O, T, S, Z, L, J). Species determines the Mino's shape and color (hue). The Mino constructor accepts either a `Species` object (shape and hue derived from it) or a raw shape array (species=None, random hue — used in tests and for future special minos like research board white-line cells). The 7 species are defined as frozen dataclasses in `engine/species.py` with lookup dicts `SPECIES_BY_NAME` and `SPECIES_BY_ID`.
-**Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering.
-**Selection**: Click to select/deselect entities. Left-drag on empty space for box-select. Left-drag on a selected mino for drag-to-move. Right-click to toggle persistent move mode. R/Shift-R to rotate selection around cursor. X to delete selection. Conflict-aware: entities that can't be placed back (overlapping board content) remain selected; selecting an entity that overlaps existing selection is rejected.
+**Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering. Each Entity has an optional `recipe_id` linking it to the Recipe it was placed from.
+**Recipe & inventory**: A `Recipe` (frozen dataclass) is the blueprint for placing an Entity: mino configuration (list of `MinoTemplate`), entity type, tier, speed, productivity. `PlayerState` holds the recipe registry and inventory (recipe_id -> count). 7 starting recipes are created at game start via `create_starting_recipes()`, one per `EntityType`, each with a random tetromino species. The player starts with 5 copies of each recipe.
+**Placement mode**: Click an inventory item to enter placement mode. A ghost entity follows the cursor (rendered via SelectionBoard with white/red conflict tinting). Left-click places (inventory decrements). Right-click or Escape cancels. R/Shift-R rotates the ghost.
+**Selection**: Click to select/deselect entities. Left-drag on empty space for box-select. Left-drag on a selected mino for drag-to-move. Right-click to toggle persistent move mode. R/Shift-R to rotate selection around cursor. X to delete selection (returns recipe-based entities to inventory). Conflict-aware: entities that can't be placed back (overlapping board content) remain selected; selecting an entity that overlaps existing selection is rejected.
 **Rendering**: GPU rendering via moderngl. The grid is uploaded as a uint32 texture, per-mino data lives in an SSBO, and a single fullscreen-quad fragment shader does cell lookup + HSV coloring in one pass. Selection overlay renders with tint (white=legal, red=conflict). Drag box rendered as a white 1-pixel frame via `selection_box` uniform. Camera provides pan (WASD) and scroll-wheel zoom (cursor-centered). Entities are invisible to the GPU — rendering is purely mino-level.
-**Window**: glfw + imgui_bundle with docking. Viewport panel (delegated to `viewport.py`) and Board Info panel.
+**Window**: glfw + imgui_bundle with docking. Viewport panel, Board Info panel, Inventory panel, and Recipes panel.
 
 
 ## Architecture
@@ -21,8 +23,10 @@ main.py          Entry point (glfw window, moderngl context, main loop)
 ui.py            ImGui plumbing (callbacks, frame lifecycle, event routing)
 viewport.py      Viewport window: render target display, hovered/focused state,
                  mouse/scroll event routing to orchestrator (viewport_hovered gate)
-manager.py       Orchestrator (entity-aware selection state machine, move mode, conflict
-                 logic, wires viewport + engine + renderer, drives frame loop)
+inventory_window.py  Inventory panel: shows placeable recipes, click to enter placement mode
+recipe_window.py     Recipe panel: browse all recipes and their stats
+manager.py       Orchestrator (entity-aware selection state machine, move/place modes,
+                 conflict logic, wires viewport + engine + renderer, drives frame loop)
 engine/
     transform.py Transform: x, y, orientation (0-3 = cardinal rotations)
     species.py   Species: frozen dataclass (id, name, cells, hue). 7 tetromino constants.
@@ -31,9 +35,16 @@ engine/
                  Dual-path constructor: Mino(species, transform) or Mino(shape_array, transform).
     board.py     MinoBoard: grid + mino dict + adjacency graph + _mino_data + dirty flags
     selection_board.py  SelectionBoard: floating minos, no collision, no adjacency
-    entity.py    Entity: wraps a list of Minos with entity ID. Separate entity_id_provider.
+    entity_type.py  EntityType IntEnum: BELT, SPLITTER, BRIDGE, ASSEMBLER, DRILL, LAB, PYLON
+    entity.py    Entity: wraps a list of Minos with entity ID + optional recipe_id.
+                 Separate entity_id_provider.
     entity_board.py  EntityBoard: wraps MinoBoard, tracks entity membership (_entities,
                      _mino_to_entity). Rollback-safe add() for multi-mino entities.
+    recipe.py    Recipe (frozen dataclass): entity blueprint (minos, type, tier, speed,
+                 productivity, cost). MinoTemplate NamedTuple (species + local_transform).
+                 create_starting_recipes() builds the 7 tier-0 recipes.
+    player_state.py  PlayerState: recipe registry + inventory (recipe_id -> count).
+                     add_recipe(), consume(), can_place(), add_to_inventory().
 render/
     __init__.py  Exports GridRenderer
     renderer.py  GridRenderer: grid texture, selection grid texture, mino SSBO, camera
@@ -52,7 +63,9 @@ testing.py       Engine-level tests (no GPU required)
 
 `ui.py` is pure imgui/glfw plumbing: it creates the imgui context, wires GLFW callbacks, and routes events. It owns no app-specific state. Individual UI windows are separate modules:
 
-- **`viewport.py`** (`ViewportWindow`): Owns `viewport_hovered`, `viewport_focused`, `viewport_size`, `viewport_mouse`. Draws the viewport imgui panel. Routes mouse button and scroll events to the orchestrator, gated behind `viewport_hovered`. Future UI windows (e.g. inventory) follow this same pattern.
+- **`viewport.py`** (`ViewportWindow`): Owns `viewport_hovered`, `viewport_focused`, `viewport_size`, `viewport_mouse`. Draws the viewport imgui panel. Routes mouse button and scroll events to the orchestrator, gated behind `viewport_hovered`.
+- **`inventory_window.py`** (`InventoryWindow`): Shows placeable recipes grouped by EntityType. Clicking a recipe calls `orchestrator.enter_place_mode(recipe_id)`.
+- **`recipe_window.py`** (`RecipeWindow`): Read-only recipe browser showing name, tier, speed, productivity, species.
 
 The orchestrator reads viewport state from `self.viewport` (a `ViewportWindow` instance), not from `self.ui`.
 
@@ -67,8 +80,12 @@ The orchestrator reads viewport state from `self.viewport` (a `ViewportWindow` i
 | Left drag on empty/board | Box select (deselect all, then select covered) |
 | Left drag on selected mino | Drag-to-move (release to drop in place) |
 | Right click (with selection) | Toggle persistent move mode |
-| R / Shift-R | Rotate selection CCW/CW around cursor |
-| X | Delete selected minos |
+| R / Shift-R | Rotate selection/ghost CCW/CW around cursor |
+| X | Delete selected entities (returns to inventory if recipe-based) |
+| Inventory button click | Enter placement mode (ghost follows cursor) |
+| Left click (place mode) | Place entity (or reject if collision) |
+| Right click (place mode) | Cancel placement |
+| Escape (place mode) | Cancel placement |
 
 ### Conflict Semantics
 
@@ -115,7 +132,8 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 
 ### Entity
 - `Entity` wraps a list of `Mino` objects with a unique entity ID (from `entity_id_provider`).
-- Currently every entity has exactly one mino. Multi-mino entities arrive in later game spec steps.
+- `recipe_id: int | None` — links to the Recipe this entity was placed from. `None` for legacy/test entities.
+- Currently every entity has exactly one mino (except bridge recipes which have two). Multi-mino entities arrive in later game spec steps.
 - `Entity.release()` returns the entity ID to the pool but does NOT release mino IDs (those are released separately).
 - Entity has no transform of its own — its minos hold their own transforms.
 
@@ -153,11 +171,11 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 ### Per-Frame Flow (in `Orchestrator.frame()`)
 1. Camera input: `camera.update()` polls WASD keys for pan.
 2. Resize: if the ImGui viewport changed size, `renderer.resize()` recreates the render target.
-3. Selection state updates: `_update_drag()` or `_update_move()` depending on mode.
+3. State machine updates: `_update_drag()`, `_update_move()`, or `_update_place()` depending on mode.
 4. Compute `selection_box` from `drag_prev_rect` (for shader box-frame overlay).
 5. Render: `renderer.render(selection_box=...)` uploads dirty grid/SSBO data, then renders via camera.
 6. Restore default framebuffer (`ctx.screen.use()`) for ImGui.
-7. UI: `ui.frame()` draws viewport panel (via `viewport.frame()`) and Board Info panel.
+7. UI: `ui.frame()` draws viewport, Board Info, Inventory, and Recipes panels.
 
 ### GPU Resources (owned by `GridRenderer`)
 - **Grid texture**: `usampler2D`, size `(width, height)`, 1 component, `u4` dtype. NEAREST filtering.
@@ -197,12 +215,16 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 | Separate entity ID namespace | entity_id_provider is a separate IdProvider instance | Entity IDs don't conflict with mino IDs; each can be used as SSBO indices independently |
 | Mino dual-path constructor | `Mino(species)` or `Mino(shape_array)` | Species provides shape+hue; raw path preserves test compat and supports future special minos |
 | Species color as hue float | `Species.hue: float`, not CargoType | CargoType doesn't exist yet (Step 5); hue is what rendering needs directly |
+| Recipe has full spec shape | Inert defaults for future fields (extras, research_*) | Avoids breaking refactor when later steps activate those fields |
+| Entity.recipe_id not full Recipe ref | `int \| None` instead of `Recipe` object | Minimal link; Recipe looked up from PlayerState when needed |
+| Ghost via SelectionBoard | Placement ghost reuses existing selection overlay | Zero shader changes; white/red conflict tinting works automatically |
+| Delete returns to inventory | X key checks `recipe_id`, calls `add_to_inventory()` | Natural UX; entities are not permanently destroyed |
+| Cost dict uses placeholder keys | `dict` with string keys until CargoType (Step 5) | `cost` is never checked in Step 3; field shape matches spec |
 
 ## Future Plans
 
-See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-2 are complete. Upcoming steps:
+See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-3 are complete. Upcoming steps:
 
-- **Step 3**: Recipe & inventory — Recipe dataclass, PlayerState, inventory/recipe UI windows.
 - **Step 4**: Tick driver — two-phase update loop with speed/update_counter mechanics.
 - **Steps 5-8**: Cargo, belts, splitters, bridges, drills, pylons.
 - **Steps 9-10**: Assemblers, labs, research progress.
@@ -230,3 +252,8 @@ When working on this project:
 14. Entity IDs and Mino IDs are separate namespaces with separate `IdProvider` instances. Don't mix them.
 15. The Mino constructor is dual-path: `Mino(species, transform)` or `Mino(raw_shape, transform)`. Species-based minos get shape and hue from the species. Raw-shape minos have `species=None` and random hue. Species hue values are stored directly as floats; when `CargoType` arrives (Step 5), derive hue from it.
 16. See `docs/GAME_SPEC.md` for the full game spec. Implementation follows its 13-step plan (Section 10).
+17. Recipes are frozen dataclasses. To "modify" a recipe, create a new one. Recipe IDs are sequential integers from `_mint_recipe_id()` in `engine/recipe.py`.
+18. `PlayerState` lives in `engine/player_state.py` — pure data, no UI. The orchestrator owns a `PlayerState` instance and passes it to UI windows.
+19. Placement mode is a third orchestrator mode (`"place"`) alongside `"select"` and `"move"`. The ghost entity's minos live on the `SelectionBoard`. Don't create a separate rendering path for ghosts.
+20. When deleting entities, check `entity.recipe_id` — if non-None, return to inventory via `player_state.add_to_inventory()`. This preserves the player's resources.
+21. `inventory_window.py` and `recipe_window.py` follow the `viewport.py` pattern. They are drawn by `ui.py`'s `frame()` method and wired via `UIBase.bind()`.

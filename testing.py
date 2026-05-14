@@ -3,9 +3,11 @@
 Run: python testing.py
 """
 
-from engine import Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard
+from engine import (Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard,
+                    EntityType, Recipe, MinoTemplate, create_starting_recipes, PlayerState)
 from engine.mino import id_provider
 from engine.entity import entity_id_provider
+from engine.recipe import reset_recipe_ids
 from engine.species import ALL_SPECIES, SPECIES_BY_NAME
 import numpy as np
 
@@ -501,6 +503,192 @@ def test_species_mino_on_board():
     print("  PASS: test_species_mino_on_board")
 
 
+# ── Recipe & inventory tests ─────────────────────────────────────
+
+def test_starting_recipes():
+    """7 starting recipes with correct structure."""
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    assert len(recipes) == 7, f"Expected 7 recipes, got {len(recipes)}"
+
+    types_seen = {r.entity_type for r in recipes}
+    assert types_seen == set(EntityType), f"Missing entity types: {set(EntityType) - types_seen}"
+
+    for r in recipes:
+        assert r.tier == 0
+        assert r.parent_id is None
+        assert r.speed == 0.25
+        assert r.productivity == 1.0
+        assert len(r.minos) >= 1
+        # Each MinoTemplate has a valid species
+        for mt in r.minos:
+            assert mt.species in ALL_SPECIES
+            assert isinstance(mt.local_transform, Transform)
+
+    # Bridge specifically has 2 minos
+    bridge_recipes = [r for r in recipes if r.entity_type == EntityType.BRIDGE]
+    assert len(bridge_recipes) == 1
+    assert len(bridge_recipes[0].minos) == 2
+
+    # Non-bridge recipes have 1 mino
+    for r in recipes:
+        if r.entity_type != EntityType.BRIDGE:
+            assert len(r.minos) == 1, f"{r.name} should have 1 mino, got {len(r.minos)}"
+
+    # Recipe IDs are unique
+    ids = [r.id for r in recipes]
+    assert len(ids) == len(set(ids)), "Recipe IDs must be unique"
+
+    print("  PASS: test_starting_recipes")
+
+
+def test_player_state_inventory():
+    """PlayerState tracks inventory correctly."""
+    reset_recipe_ids()
+    ps = PlayerState()
+    recipes = create_starting_recipes()
+    for r in recipes:
+        ps.add_recipe(r, starting_count=5)
+
+    # All recipes present and placeable
+    for r in recipes:
+        assert ps.can_place(r.id)
+        assert ps.inventory[r.id] == 5
+        assert r.id in ps.recipes
+
+    # Consume works
+    rid = recipes[0].id
+    assert ps.consume(rid)
+    assert ps.inventory[rid] == 4
+
+    # Consume until empty
+    for _ in range(4):
+        assert ps.consume(rid)
+    assert ps.inventory[rid] == 0
+    assert not ps.consume(rid), "Should fail when empty"
+    assert not ps.can_place(rid)
+
+    # Add back to inventory
+    ps.add_to_inventory(rid, 3)
+    assert ps.inventory[rid] == 3
+    assert ps.can_place(rid)
+
+    # recipes_of_type returns correct subset
+    belt_recipes = ps.recipes_of_type(EntityType.BELT)
+    assert len(belt_recipes) == 1
+    assert belt_recipes[0].entity_type == EntityType.BELT
+
+    print("  PASS: test_player_state_inventory")
+
+
+def test_recipe_to_entity():
+    """Create an Entity from a Recipe's MinoTemplate list."""
+    id_provider.reset()
+    entity_id_provider.reset()
+    reset_recipe_ids()
+
+    recipes = create_starting_recipes()
+    recipe = recipes[0]  # a single-mino recipe
+
+    # Build entity from recipe templates at placement position (5, 5)
+    minos = []
+    for mt in recipe.minos:
+        m = Mino(mt.species, Transform(
+            mt.local_transform.x + 5,
+            mt.local_transform.y + 5,
+            mt.local_transform.orientation,
+        ))
+        minos.append(m)
+
+    entity = Entity(minos, recipe_id=recipe.id)
+    assert entity.recipe_id == recipe.id
+    assert len(entity.minos) == len(recipe.minos)
+    # Minos have correct species
+    for m, mt in zip(entity.minos, recipe.minos):
+        assert m.species is mt.species
+
+    print("  PASS: test_recipe_to_entity")
+
+
+def test_entity_recipe_id_backward_compat():
+    """Entity() without recipe_id still works (recipe_id=None)."""
+    id_provider.reset()
+    entity_id_provider.reset()
+
+    d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
+    m = Mino(d_shape, Transform(0, 0))
+    entity = Entity([m])
+    assert entity.recipe_id is None
+    assert len(entity.minos) == 1
+
+    print("  PASS: test_entity_recipe_id_backward_compat")
+
+
+def test_place_entity_on_board():
+    """Full placement flow: recipe -> entity -> board, inventory decrements."""
+    id_provider.reset()
+    entity_id_provider.reset()
+    reset_recipe_ids()
+
+    ps = PlayerState()
+    recipes = create_starting_recipes()
+    for r in recipes:
+        ps.add_recipe(r, starting_count=5)
+
+    recipe = recipes[0]
+    board = MinoBoard(32, 32)
+    eb = EntityBoard(board)
+
+    # Build entity from recipe templates
+    minos = [Mino(mt.species, Transform(mt.local_transform.x + 3,
+                                         mt.local_transform.y + 3,
+                                         mt.local_transform.orientation))
+             for mt in recipe.minos]
+    entity = Entity(minos, recipe_id=recipe.id)
+
+    # Place on board
+    assert eb.add(entity), "Should place successfully"
+    assert ps.consume(recipe.id), "Should consume from inventory"
+    assert ps.inventory[recipe.id] == 4
+    assert entity.id in eb._entities
+
+    # Verify minos are on the board
+    for m in entity.minos:
+        assert m._id in eb.mino_board._minos
+
+    print("  PASS: test_place_entity_on_board")
+
+
+def test_delete_returns_to_inventory():
+    """Entity with recipe_id returns to inventory on delete."""
+    id_provider.reset()
+    entity_id_provider.reset()
+    reset_recipe_ids()
+
+    ps = PlayerState()
+    recipes = create_starting_recipes()
+    for r in recipes:
+        ps.add_recipe(r, starting_count=5)
+
+    recipe = recipes[0]
+
+    # Simulate: place entity, consume from inventory
+    minos = [Mino(mt.species, Transform(mt.local_transform.x,
+                                         mt.local_transform.y,
+                                         mt.local_transform.orientation))
+             for mt in recipe.minos]
+    entity = Entity(minos, recipe_id=recipe.id)
+    ps.consume(recipe.id)
+    assert ps.inventory[recipe.id] == 4
+
+    # Simulate: delete entity, return to inventory
+    if entity.recipe_id is not None:
+        ps.add_to_inventory(entity.recipe_id)
+    assert ps.inventory[recipe.id] == 5
+
+    print("  PASS: test_delete_returns_to_inventory")
+
+
 # ── Runner ─────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -526,4 +714,12 @@ if __name__ == "__main__":
     test_mino_from_species()
     test_mino_raw_shape_still_works()
     test_species_mino_on_board()
+    print()
+    print("Running recipe & inventory tests...")
+    test_starting_recipes()
+    test_player_state_inventory()
+    test_recipe_to_entity()
+    test_entity_recipe_id_backward_compat()
+    test_place_entity_on_board()
+    test_delete_returns_to_inventory()
     print("\nAll tests passed!")

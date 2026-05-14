@@ -1,8 +1,10 @@
 import glfw
 from ui import UIBase
 from viewport import ViewportWindow
-from engine import MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard
-from engine.species import ALL_SPECIES
+from inventory_window import InventoryWindow
+from recipe_window import RecipeWindow
+from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
+                    PlayerState, create_starting_recipes)
 from render import GridRenderer
 
 CLICK_DRAG_THRESHOLD_PX = 4
@@ -30,6 +32,15 @@ class Orchestrator:
         self.drag_move: bool = False          # True when move mode entered via left-drag
         self.down_on_selected: bool = False   # True when left-mouse-down hit a selected mino
 
+        # Placement mode state
+        self._place_recipe_id: int | None = None
+        self._place_entity: Entity | None = None
+
+        # Player state: recipes + inventory
+        self.player_state = PlayerState()
+        for recipe in create_starting_recipes():
+            self.player_state.add_recipe(recipe, starting_count=5)
+
         # Renderer
         w, h = glfw.get_framebuffer_size(window)
         viewport_size = (max(w, 1), max(h, 1))
@@ -38,16 +49,15 @@ class Orchestrator:
         # Viewport window (owns hovered/focused state, routes mouse/scroll)
         self.viewport = ViewportWindow(self.renderer, self)
 
+        # Inventory and recipe windows
+        self.inventory_window = InventoryWindow(self.player_state, self)
+        self.recipe_window = RecipeWindow(self.player_state)
+
         # UI (pure imgui plumbing — delegates viewport panel to ViewportWindow)
         self.ui = UIBase(window)
-        self.ui.bind(self.board, orchestrator=self, viewport=self.viewport)
-
-        self._seed_demo()
-
-    def _seed_demo(self):
-        """Place one entity of each species for visual verification."""
-        for i, species in enumerate(ALL_SPECIES):
-            self.entity_board.add(Entity([Mino(species, Transform(2 + i * 5, 2))]))
+        self.ui.bind(self.board, orchestrator=self, viewport=self.viewport,
+                     inventory_window=self.inventory_window,
+                     recipe_window=self.recipe_window)
 
 
     def _canvas_size(self) -> tuple[float, float]:
@@ -126,14 +136,25 @@ class Orchestrator:
                 if action == glfw.PRESS:
                     self._move_right_down()
 
+        elif self.mode == "place":
+            if button == glfw.MOUSE_BUTTON_LEFT and action == glfw.PRESS:
+                self._place_confirm()
+            elif button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
+                self._place_cancel()
+
     def on_key(self, key: int, action: int, mods: int):
         if action != glfw.PRESS:
+            return
+
+        # Escape cancels placement mode
+        if key == glfw.KEY_ESCAPE and self.mode == "place":
+            self._place_cancel()
             return
 
         # Rotation: works whenever selection is non-empty, in any mode
         if key == glfw.KEY_R and len(self.selection) > 0:
             direction = 1 if (mods & glfw.MOD_SHIFT) else -1
-            # In move mode use the tracking anchor; otherwise use cursor position
+            # In move/place mode use the tracking anchor; otherwise use cursor position
             if self.anchor_cell is not None:
                 ax, ay = self.anchor_cell
             else:
@@ -142,8 +163,8 @@ class Orchestrator:
             self.selection.rotate(ax, ay, direction)
             return
 
-        # Delete selection: works whenever selection is non-empty
-        if key == glfw.KEY_X and len(self.selection) > 0:
+        # Delete selection: works whenever selection is non-empty (not in place mode)
+        if key == glfw.KEY_X and len(self.selection) > 0 and self.mode != "place":
             self._delete_selection()
 
     def on_scroll(self, yoffset: float):
@@ -262,8 +283,10 @@ class Orchestrator:
         self._exit_move_mode()
 
     def _delete_selection(self):
-        """Delete all selected entities, releasing their mino and entity IDs."""
+        """Delete all selected entities, returning recipe-based ones to inventory."""
         for entity in self._selected_entities.values():
+            if entity.recipe_id is not None:
+                self.player_state.add_to_inventory(entity.recipe_id)
             for mino in entity.minos:
                 mino.release()
             entity.release()
@@ -277,6 +300,93 @@ class Orchestrator:
         self.anchor_cell = None
         self.last_mouse_cell = None
         self.drag_move = False
+
+    # ── Placement mode ─────────────────────────────────────────────
+
+    def enter_place_mode(self, recipe_id: int):
+        """Enter placement mode for the given recipe. Called by InventoryWindow."""
+        if not self.player_state.can_place(recipe_id):
+            return
+
+        # Clean up any existing state
+        if self.mode == "place":
+            self._place_cancel()
+        if self._selected_entities:
+            self._deselect_all()
+        if self.mode == "move":
+            self._exit_move_mode()
+
+        recipe = self.player_state.recipes[recipe_id]
+
+        # Build ghost minos at cursor position
+        vp_mouse = self.viewport.viewport_mouse
+        cx, cy = self._screen_to_grid(vp_mouse)
+
+        minos = []
+        for mt in recipe.minos:
+            m = Mino(mt.species, Transform(
+                mt.local_transform.x + cx,
+                mt.local_transform.y + cy,
+                mt.local_transform.orientation,
+            ))
+            minos.append(m)
+
+        ghost = Entity(minos, recipe_id=recipe.id)
+
+        # Place ghost minos on selection board for rendering
+        for mino in ghost.minos:
+            self.selection.add(mino)
+
+        self._place_recipe_id = recipe_id
+        self._place_entity = ghost
+        self.last_mouse_cell = (cx, cy)
+        self.mode = "place"
+
+    def _place_confirm(self):
+        """Try to place the ghost entity on the board."""
+        ghost = self._place_entity
+
+        # Remove from selection board
+        for mino in ghost.minos:
+            self.selection.remove(mino)
+
+        # Try to add to entity board
+        if self.entity_board.add(ghost):
+            self.player_state.consume(self._place_recipe_id)
+            self._place_entity = None
+            self._place_recipe_id = None
+            self.last_mouse_cell = None
+            self.mode = "select"
+        else:
+            # Collision: put minos back on selection, stay in place mode
+            for mino in ghost.minos:
+                self.selection.add(mino)
+
+    def _place_cancel(self):
+        """Cancel placement, release ghost resources."""
+        ghost = self._place_entity
+        for mino in ghost.minos:
+            self.selection.remove(mino)
+            mino.release()
+        ghost.release()
+        self._place_entity = None
+        self._place_recipe_id = None
+        self.last_mouse_cell = None
+        self.mode = "select"
+
+    def _update_place(self):
+        """Move ghost entity to follow cursor each frame."""
+        if self.last_mouse_cell is None:
+            return
+
+        vp_mouse = self.viewport.viewport_mouse
+        current_cell = self._screen_to_grid(vp_mouse)
+        dx = current_cell[0] - self.last_mouse_cell[0]
+        dy = current_cell[1] - self.last_mouse_cell[1]
+
+        if dx != 0 or dy != 0:
+            self.selection.translate(dx, dy)
+            self.last_mouse_cell = current_cell
 
     # ── Per-frame update ──────────────────────────────────────────
 
@@ -356,6 +466,8 @@ class Orchestrator:
             self._update_drag()
         elif self.mode == "move":
             self._update_move()
+        elif self.mode == "place":
+            self._update_place()
 
         # Compute selection box for shader overlay
         selection_box = (0.0, 0.0, 0.0, 0.0)

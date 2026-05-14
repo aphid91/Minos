@@ -1,0 +1,123 @@
+"""Recipe and MinoTemplate definitions.
+
+A Recipe is the blueprint for an Entity: it specifies the mino configuration,
+stats, cost, and entity type.  MinoTemplate describes one mino within a recipe
+(species + local transform).
+
+create_starting_recipes() builds the 7 tier-0 recipes (one per EntityType).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import NamedTuple, Optional
+
+from .entity_type import EntityType
+from .species import Species, ALL_SPECIES
+from .transform import Transform
+
+
+class MinoTemplate(NamedTuple):
+    """One mino within a recipe: species + local transform."""
+    species: Species
+    local_transform: Transform
+
+
+@dataclass(frozen=True)
+class Recipe:
+    """Blueprint for placing an Entity.
+
+    Full spec shape (Section 3.4) with inert defaults for fields that
+    become active in later steps.
+    """
+    id: int
+    name: str
+    entity_type: EntityType
+    tier: int
+    parent_id: Optional[int]
+    minos: tuple[MinoTemplate, ...]
+    cost: dict                        # dict[CargoType, int] -- CargoType deferred to Step 5
+    speed: float
+    productivity: float
+    # Fields that are no-ops until later steps:
+    extras: object = None             # RecipeExtras -- Step 5-6
+    research_threshold: int = 0       # Step 10+
+    research_progress: int = 0        # Step 10+
+    research_points: int = 0          # Step 10+
+
+
+# ── Recipe ID provider ──────────────────────────────────────────
+
+_next_recipe_id = 0
+
+
+def _mint_recipe_id() -> int:
+    global _next_recipe_id
+    rid = _next_recipe_id
+    _next_recipe_id += 1
+    return rid
+
+
+def reset_recipe_ids() -> None:
+    """Reset recipe ID counter. For testing only."""
+    global _next_recipe_id
+    _next_recipe_id = 0
+
+
+# ── Starting recipes ────────────────────────────────────────────
+
+def create_starting_recipes(rng=None) -> list[Recipe]:
+    """Build the 7 starting recipes, one per entity type.
+
+    Each gets a random tetromino species (shuffled with seeded RNG).
+    All are tier 0, speed 0.25, productivity 1.0.
+    Bridge gets two minos of the same species separated by a 1-cell gap.
+
+    Args:
+        rng: random.Random instance for species assignment.
+             Defaults to a fixed seed (42) for determinism.
+    """
+    import random
+
+    if rng is None:
+        rng = random.Random(42)
+
+    species_pool = list(ALL_SPECIES)
+    rng.shuffle(species_pool)
+
+    recipes = []
+
+    for i, etype in enumerate(EntityType):
+        species = species_pool[i % len(species_pool)]
+        rid = _mint_recipe_id()
+
+        if etype == EntityType.BRIDGE:
+            # Bridge: two minos of the same species.
+            # First mino at origin, second below a 1-cell gap.
+            t1 = MinoTemplate(species, Transform(0, 0, 0))
+            max_y = max(c[1] for c in species.cells)
+            gap_offset = max_y + 2  # +1 for gap cell, +1 for next mino start
+            t2 = MinoTemplate(species, Transform(0, gap_offset, 0))
+            minos_t = (t1, t2)
+            # Cost: 8 ore (2 footprints * 4 cells) + 2 electrons
+            cost = {species.name: 8, "electron": 2}
+            name = "Bridge"
+        else:
+            minos_t = (MinoTemplate(species, Transform(0, 0, 0)),)
+            # Cost: 4 ore (1 footprint * 4 cells) + 1 electron
+            cost = {species.name: 4, "electron": 1}
+            name = etype.name.capitalize()
+
+        recipes.append(Recipe(
+            id=rid,
+            name=name,
+            entity_type=etype,
+            tier=0,
+            parent_id=None,
+            minos=minos_t,
+            cost=cost,
+            speed=0.25,
+            productivity=1.0,
+        ))
+
+    return recipes
