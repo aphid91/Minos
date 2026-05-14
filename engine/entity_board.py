@@ -1,0 +1,84 @@
+from .board import MinoBoard
+from .entity import Entity
+
+
+class EntityBoard:
+    """Entity-level wrapper around MinoBoard.
+
+    Tracks which minos belong to which entities. The underlying MinoBoard
+    still owns the grid, collision, adjacency graph, and GPU data.
+    """
+
+    def __init__(self, mino_board: MinoBoard):
+        self.mino_board: MinoBoard = mino_board
+        self._entities: dict[int, Entity] = {}
+        self._mino_to_entity: dict[int, int] = {}
+
+    # ── Forwarding properties ─────────────────────────────────────
+
+    @property
+    def width(self) -> int:
+        return self.mino_board.width
+
+    @property
+    def height(self) -> int:
+        return self.mino_board.height
+
+    # ── Public API ────────────────────────────────────────────────
+
+    def add(self, entity: Entity) -> bool:
+        """Place all minos in entity onto the mino_board.
+
+        If any mino fails collision, rolls back all previously-added
+        minos from this call and returns False.
+        """
+        added = []
+        for mino in entity.minos:
+            if self.mino_board.add(mino):
+                added.append(mino)
+            else:
+                # Roll back
+                for m in added:
+                    self.mino_board.remove(m._id)
+                return False
+
+        # Commit entity tracking
+        entity_id = entity.id
+        self._entities[entity_id] = entity
+        for mino in entity.minos:
+            self._mino_to_entity[mino._id] = entity_id
+        return True
+
+    def remove(self, entity_id: int) -> Entity | None:
+        """Remove an entity and all its minos from the board.
+
+        Returns the Entity, or None if not found.
+        """
+        entity = self._entities.get(entity_id)
+        if entity is None:
+            return None
+
+        for mino in entity.minos:
+            self.mino_board.remove(mino._id)
+            self._mino_to_entity.pop(mino._id, None)
+
+        del self._entities[entity_id]
+        return entity
+
+    def entity_at(self, x: int, y: int) -> Entity | None:
+        """Return the Entity that owns the cell at (x, y), or None."""
+        mino = self.mino_board.get(x, y)
+        if mino is None:
+            return None
+        entity_id = self._mino_to_entity.get(mino._id)
+        if entity_id is None:
+            return None
+        return self._entities.get(entity_id)
+
+    def entity_for_mino(self, mino_id: int) -> int | None:
+        """Return the entity_id that owns this mino, or None."""
+        return self._mino_to_entity.get(mino_id)
+
+    def __repr__(self) -> str:
+        return (f"EntityBoard({self.width}x{self.height}, "
+                f"{len(self._entities)} entities)")

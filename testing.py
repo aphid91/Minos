@@ -3,8 +3,9 @@
 Run: python testing.py
 """
 
-from engine import Transform, Mino, MinoBoard, SelectionBoard
+from engine import Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard
 from engine.mino import id_provider
+from engine.entity import entity_id_provider
 import numpy as np
 
 
@@ -289,6 +290,158 @@ def test_box_select_deselect_then_select():
     print("  PASS: test_box_select_deselect_then_select")
 
 
+# ── Entity layer tests ────────────────────────────────────────────
+
+def fresh_entity_env(width=32, height=32):
+    """Reset ID pools and return a fresh EntityBoard + SelectionBoard."""
+    id_provider.reset()
+    entity_id_provider.reset()
+    mino_board = MinoBoard(width, height)
+    return EntityBoard(mino_board), SelectionBoard(width, height)
+
+
+def test_entity_add_remove():
+    """Add and remove an entity; verify mino_board state tracks correctly."""
+    eb, _ = fresh_entity_env()
+
+    d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
+    mino = Mino(d_shape, Transform(3, 3))
+    entity = Entity([mino])
+
+    assert eb.add(entity), "Entity add should succeed"
+    assert mino._id in eb.mino_board._minos, "Mino should be on mino_board"
+    assert mino.placed
+    assert eb._mino_to_entity[mino._id] == entity.id
+    assert entity.id in eb._entities
+
+    # Remove
+    removed = eb.remove(entity.id)
+    assert removed is entity
+    assert mino._id not in eb.mino_board._minos
+    assert not mino.placed
+    assert mino._id not in eb._mino_to_entity
+    assert entity.id not in eb._entities
+
+    print("  PASS: test_entity_add_remove")
+
+
+def test_entity_add_overlap_rejected():
+    """Entity add fails if its mino overlaps existing content."""
+    eb, _ = fresh_entity_env()
+
+    d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
+    e1 = Entity([Mino(d_shape, Transform(0, 0))])
+    e2 = Entity([Mino(d_shape, Transform(0, 0))])
+
+    assert eb.add(e1)
+    assert not eb.add(e2), "Overlap should be rejected"
+    assert e2.id not in eb._entities, "Failed entity should not be tracked"
+
+    print("  PASS: test_entity_add_overlap_rejected")
+
+
+def test_entity_at_lookup():
+    """entity_at returns the correct entity for an occupied cell."""
+    eb, _ = fresh_entity_env()
+
+    d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
+    e1 = Entity([Mino(d_shape, Transform(5, 5))])
+    eb.add(e1)
+
+    assert eb.entity_at(5, 5) is e1
+    assert eb.entity_at(6, 5) is e1
+    assert eb.entity_at(7, 5) is None  # empty cell
+    assert eb.entity_at(5, 6) is None  # empty cell
+
+    print("  PASS: test_entity_at_lookup")
+
+
+def test_entity_mino_mapping():
+    """_mino_to_entity correctly maps multiple entities."""
+    eb, _ = fresh_entity_env()
+
+    d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
+    m1 = Mino(d_shape, Transform(0, 0))
+    m2 = Mino(d_shape, Transform(5, 0))
+    e1 = Entity([m1])
+    e2 = Entity([m2])
+
+    eb.add(e1)
+    eb.add(e2)
+
+    assert eb.entity_for_mino(m1._id) == e1.id
+    assert eb.entity_for_mino(m2._id) == e2.id
+    assert eb.entity_for_mino(9999) is None  # non-existent mino
+
+    # Remove e1, verify mapping cleaned up
+    eb.remove(e1.id)
+    assert eb.entity_for_mino(m1._id) is None
+    assert eb.entity_for_mino(m2._id) == e2.id
+
+    print("  PASS: test_entity_mino_mapping")
+
+
+def test_entity_select_deselect_flow():
+    """Simulate the orchestrator's entity-aware select/deselect flow."""
+    eb, selection = fresh_entity_env()
+    selected_entities: dict[int, Entity] = {}
+
+    d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
+    m_a = Mino(d_shape, Transform(0, 0))
+    m_b = Mino(d_shape, Transform(5, 0))
+    e_a = Entity([m_a])
+    e_b = Entity([m_b])
+
+    eb.add(e_a)
+    eb.add(e_b)
+
+    # Select e_a: remove from entity_board, add minos to selection
+    removed = eb.remove(e_a.id)
+    assert removed is e_a
+    for mino in removed.minos:
+        selection.add(mino)
+    selected_entities[removed.id] = removed
+
+    assert m_a._id in selection._minos
+    assert e_a.id not in eb._entities
+    assert e_b.id in eb._entities
+
+    # Deselect e_a: remove minos from selection, add entity back
+    for mino in e_a.minos:
+        selection.remove(mino)
+    assert eb.add(e_a)
+    del selected_entities[e_a.id]
+
+    assert m_a._id not in selection._minos
+    assert m_a._id in eb.mino_board._minos
+    assert e_a.id in eb._entities
+    assert len(selected_entities) == 0
+
+    print("  PASS: test_entity_select_deselect_flow")
+
+
+def test_entity_add_rollback():
+    """Multi-mino entity add rolls back if any mino fails placement."""
+    eb, _ = fresh_entity_env()
+
+    # Place a blocker at (1, 0)
+    blocker = Entity([Mino(np.array([[0, 0]]), Transform(1, 0))])
+    assert eb.add(blocker)
+
+    # Try to place a 2-mino entity where second cell overlaps the blocker
+    m1 = Mino(np.array([[0, 0]]), Transform(0, 0))
+    m2 = Mino(np.array([[0, 0]]), Transform(1, 0))  # overlaps blocker
+    multi = Entity([m1, m2])
+    assert not eb.add(multi), "Should fail due to overlap"
+
+    # Verify rollback: m1 should NOT be on the board
+    assert m1._id not in eb.mino_board._minos, "Rolled-back mino should not be on board"
+    assert not m1.placed
+    assert multi.id not in eb._entities
+
+    print("  PASS: test_entity_add_rollback")
+
+
 # ── Runner ─────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -300,4 +453,12 @@ if __name__ == "__main__":
     test_select_overlapping_rejected()
     test_rotation_outside_move_mode()
     test_box_select_deselect_then_select()
+    print()
+    print("Running entity tests...")
+    test_entity_add_remove()
+    test_entity_add_overlap_rejected()
+    test_entity_at_lookup()
+    test_entity_mino_mapping()
+    test_entity_select_deselect_flow()
+    test_entity_add_rollback()
     print("\nAll tests passed!")

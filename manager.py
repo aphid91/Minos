@@ -2,7 +2,7 @@ import glfw
 import numpy as np
 from ui import UIBase
 from viewport import ViewportWindow
-from engine import MinoBoard, Mino, Transform, SelectionBoard
+from engine import MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard
 from render import GridRenderer
 
 CLICK_DRAG_THRESHOLD_PX = 4
@@ -12,8 +12,14 @@ class Orchestrator:
     def __init__(self, window, ctx):
         self.window = window
         self.ctx = ctx
-        self.board = MinoBoard(1024, 1024)
+        mino_board = MinoBoard(1024, 1024)
+        self.entity_board = EntityBoard(mino_board)
+        self.board = mino_board  # alias for renderer/UI access
         self.selection = SelectionBoard(1024, 1024)
+
+        # Entity selection tracking: entity_id -> Entity
+        # Holds Entity objects while their minos are in the SelectionBoard.
+        self._selected_entities: dict[int, Entity] = {}
 
         # Interaction state
         self.mode: str = "select"
@@ -39,22 +45,22 @@ class Orchestrator:
         self._seed_demo()
 
     def _seed_demo(self):
-        """Place a few hardcoded minos for visual verification."""
+        """Place a few hardcoded entities for visual verification."""
         # T-tetromino at (2, 2)
         t_shape = np.array([[0, 0], [1, 0], [2, 0], [1, 1]], dtype=np.int32)
-        self.board.add(Mino(t_shape, Transform(2, 2)))
+        self.entity_board.add(Entity([Mino(t_shape, Transform(2, 2))]))
 
         # L-tetromino at (5, 2)
         l_shape = np.array([[0, 0], [0, 1], [0, 2], [1, 0]], dtype=np.int32)
-        self.board.add(Mino(l_shape, Transform(5, 2)))
+        self.entity_board.add(Entity([Mino(l_shape, Transform(5, 2))]))
 
         # Domino adjacent to the T-piece
         d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
-        self.board.add(Mino(d_shape, Transform(4, 6)))
+        self.entity_board.add(Entity([Mino(d_shape, Transform(4, 6))]))
         i_shape = np.array([[0, 0], [1, 0],[2, 0], [3, 0]], dtype=np.int32)
         for i in range(100):
             for j in range(100):
-                self.board.add(Mino(i_shape,Transform(10+4*i,10+j)))
+                self.entity_board.add(Entity([Mino(i_shape,Transform(10+4*i,10+j))]))
 
 
     def _canvas_size(self) -> tuple[float, float]:
@@ -64,6 +70,49 @@ class Orchestrator:
         return self.renderer.camera.screen_to_grid(
             screen_pos[0], screen_pos[1], self._canvas_size()
         )
+
+    # ── Entity-selection helpers ──────────────────────────────────
+
+    def _entity_for_selected_mino(self, mino_id: int) -> Entity | None:
+        """Find the selected entity that owns this mino."""
+        for entity in self._selected_entities.values():
+            for mino in entity.minos:
+                if mino._id == mino_id:
+                    return entity
+        return None
+
+    def _select_entity(self, entity_id: int) -> bool:
+        """Remove entity from entity_board and add its minos to selection.
+
+        Returns True if successful, False if any mino overlaps selection.
+        """
+        entity = self.entity_board._entities.get(entity_id)
+        if entity is None:
+            return False
+        if any(self._mino_overlaps_selection(m) for m in entity.minos):
+            return False
+        removed = self.entity_board.remove(entity_id)
+        if removed is None:
+            return False
+        for mino in removed.minos:
+            self.selection.add(mino)
+        self._selected_entities[removed.id] = removed
+        return True
+
+    def _deselect_entity(self, entity: Entity) -> bool:
+        """Remove entity's minos from selection and place entity back on board.
+
+        Returns True if placed successfully, False if conflict (minos stay selected).
+        """
+        for mino in entity.minos:
+            self.selection.remove(mino)
+        if self.entity_board.add(entity):
+            del self._selected_entities[entity.id]
+            return True
+        # Conflict: put minos back in selection
+        for mino in entity.minos:
+            self.selection.add(mino)
+        return False
 
     # ── Event handlers (called from viewport / UI callbacks) ──────
 
@@ -163,56 +212,45 @@ class Orchestrator:
         board_id = int(self.board._grid[cx, cy])
 
         if sel_id != 0:
-            # Clicked a selected mino: try to deselect (place back on board)
-            mino = self.selection._minos[sel_id]
-            self.selection.remove(mino)
-            if not self.board.add(mino):
-                # Conflict: can't place back — return to selection
-                self.selection.add(mino)
+            # Clicked a selected mino: find its entity, try to deselect
+            entity = self._entity_for_selected_mino(sel_id)
+            if entity is not None:
+                self._deselect_entity(entity)
         elif board_id != 0:
-            # Clicked a board mino: try to select
-            mino = self.board._minos.get(board_id)
-            if mino is None:
-                return
-            if self._mino_overlaps_selection(mino):
-                return  # reject: overlaps with already-selected minos
-            removed = self.board.remove(board_id)
-            if removed is not None:
-                self.selection.add(removed)
+            # Clicked a board mino: find its entity, try to select
+            entity_id = self.entity_board.entity_for_mino(board_id)
+            if entity_id is not None:
+                self._select_entity(entity_id)
         else:
             # Clicked empty space: deselect all
             self._deselect_all()
 
     def _handle_drag_release(self):
-        # Try to place all currently-selected minos back
+        # Try to place all currently-selected entities back
         self._deselect_all()
-        # Select minos covered by the drag rectangle
+        # Select entities covered by the drag rectangle
         if self.drag_rect is not None:
             bx0, by0, bx1, by1 = self.drag_rect
             # Collect unique mino IDs inside the rectangle
             region = self.board._grid[bx0:bx1, by0:by1]
             mino_ids = set(region[region != 0].flat)
-            for mino_id in mino_ids:
-                mino_id = int(mino_id)
-                mino = self.board._minos.get(mino_id)
-                if mino is None:
-                    continue
-                if self._mino_overlaps_selection(mino):
-                    continue
-                removed = self.board.remove(mino_id)
-                if removed is not None:
-                    self.selection.add(removed)
+            # Map to entity IDs, deduplicate
+            entity_ids = set()
+            for mid in mino_ids:
+                mid = int(mid)
+                eid = self.entity_board.entity_for_mino(mid)
+                if eid is not None:
+                    entity_ids.add(eid)
+            for eid in entity_ids:
+                self._select_entity(eid)
 
     def _deselect_all(self):
-        """Try to place all selected minos back onto the board.
+        """Try to place all selected entities back onto the board.
 
-        Minos that can't be placed (overlap conflict) remain selected.
+        Entities that can't be placed (overlap conflict) remain selected.
         """
-        for mino in list(self.selection._minos.values()):
-            self.selection.remove(mino)
-            if not self.board.add(mino):
-                # Conflict: can't place back — return to selection
-                self.selection.add(mino)
+        for entity in list(self._selected_entities.values()):
+            self._deselect_entity(entity)
 
     def _mino_overlaps_selection(self, mino) -> bool:
         """Check if any of mino's world cells overlap with the selection grid."""
@@ -237,9 +275,12 @@ class Orchestrator:
         self._exit_move_mode()
 
     def _delete_selection(self):
-        """Delete all selected minos, releasing their IDs."""
-        for mino in list(self.selection._minos.values()):
-            mino.release()
+        """Delete all selected entities, releasing their mino and entity IDs."""
+        for entity in self._selected_entities.values():
+            for mino in entity.minos:
+                mino.release()
+            entity.release()
+        self._selected_entities.clear()
         self.selection.clear()
         if self.mode == "move":
             self._exit_move_mode()
