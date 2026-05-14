@@ -24,6 +24,20 @@ class MinoTemplate(NamedTuple):
 
 
 @dataclass(frozen=True)
+class BeltExtras:
+    """Belt-specific recipe extras: input and output cell offsets.
+
+    Offsets are local coordinates relative to the entity's placement origin.
+    They rotate with the entity's orientation via the same rotation math
+    as Transform.  Each offset identifies a cell *adjacent* to the entity's
+    footprint — the cell where the belt pulls cargo from (input) or pushes
+    cargo to (output).
+    """
+    input_offset: tuple[int, int]
+    output_offset: tuple[int, int]
+
+
+@dataclass(frozen=True)
 class Recipe:
     """Blueprint for placing an Entity.
 
@@ -91,6 +105,8 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
         species = species_pool[i % len(species_pool)]
         rid = _mint_recipe_id()
 
+        extras = None
+
         if etype == EntityType.BRIDGE:
             # Bridge: two minos of the same species.
             # First mino at origin, second below a 1-cell gap.
@@ -108,6 +124,17 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             cost = {species.name: 4, "electron": 1}
             name = etype.name.capitalize()
 
+        # Belt I/O offsets: input left of footprint, output right of footprint
+        if etype == EntityType.BELT:
+            cells = species.cells
+            min_x = min(c[0] for c in cells)
+            max_x = max(c[0] for c in cells)
+            min_y = min(c[1] for c in cells)
+            extras = BeltExtras(
+                input_offset=(min_x - 1, min_y),
+                output_offset=(max_x + 1, min_y),
+            )
+
         recipes.append(Recipe(
             id=rid,
             name=name,
@@ -118,6 +145,7 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             cost=cost,
             speed=0.25,
             productivity=1.0,
+            extras=extras,
         ))
 
     return recipes

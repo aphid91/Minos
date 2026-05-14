@@ -18,8 +18,9 @@ class MinoBoard:
         self._minos: dict[int, Mino] = {}
         self._graph: dict[int, set[int]] = {}
 
-        # MINO_STRUCT
-        self._mino_data: np.ndarray = np.zeros(MAX_MINOS, dtype=np.float32)
+        # MINO_STRUCT — 2 floats per mino: [hue, cargo_hue]
+        # cargo_hue: -1.0 = no cargo, 0.0..1.0 = cargo hue, 1.0 = electron (white)
+        self._mino_data: np.ndarray = np.full((MAX_MINOS, 2), -1.0, dtype=np.float32)
         self._mino_data_dirty: bool = True
         self._grid_dirty: bool = True
 
@@ -60,7 +61,8 @@ class MinoBoard:
         self._recompute_neighbors(mino_id)
 
         # MINO_STRUCT
-        self._mino_data[mino_id] = mino.hue
+        self._mino_data[mino_id, 0] = mino.hue
+        self._mino_data[mino_id, 1] = -1.0  # no cargo
         self._mino_data_dirty = True
         self._grid_dirty = True
 

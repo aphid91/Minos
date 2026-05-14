@@ -34,8 +34,8 @@ class GridRenderer:
         )
         self.selection_grid_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
-        # MINO_STRUCT
-        self.mino_ssbo = ctx.buffer(reserve=MAX_MINOS * 4)
+        # MINO_STRUCT — 2 floats per mino (hue + cargo_hue)
+        self.mino_ssbo = ctx.buffer(reserve=MAX_MINOS * 8)
 
         # Camera owns the render target framebuffer
         self.camera = Camera(ctx, viewport_size)

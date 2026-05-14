@@ -6,10 +6,11 @@ Minos is a Python prototype for an engine that renders and manipulates polyomino
 
 ## Current State
 
-**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, PlayerState classes in `engine/`. `tick()` function in `engine/tick.py`.
+**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, BeltExtras, CargoType, PlayerState classes in `engine/`. `tick()` function in `engine/tick.py`.
 **Species**: Every Mino has a species (one of 7 tetrominos: I, O, T, S, Z, L, J). Species determines the Mino's shape and color (hue). The Mino constructor accepts either a `Species` object (shape and hue derived from it) or a raw shape array (species=None, random hue — used in tests and for future special minos like research board white-line cells). The 7 species are defined as frozen dataclasses in `engine/species.py` with lookup dicts `SPECIES_BY_NAME` and `SPECIES_BY_ID`.
-**Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering. Each Entity has an optional `recipe_id` linking it to the Recipe it was placed from. Entities also carry tick-related fields: `speed`, `productivity`, `entity_type`, `update_counter`, `update_count`, and `defunct`. When placed from a recipe, these are populated from the Recipe's values.
-**Tick driver**: `engine/tick.py` exports `tick(entity_board) -> int` — a two-phase simulation step. Phase 1 iterates entities in ascending ID order: increments `update_counter` by `speed`, fires when counter reaches 1.0 (excess discarded), skips intent computation for defunct entities. Phase 2 applies collected intents (no behaviors exist yet — Step 4 scaffolding). After both phases, `update_count` is incremented for all fired entities and `entity_board.tick_count` advances. The Board Info panel displays the current tick count and a "Step Tick" button for manual advancement.
+**Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering. Each Entity has an optional `recipe_id` linking it to the Recipe it was placed from. Entities also carry tick-related fields: `speed`, `productivity`, `entity_type`, `update_counter`, `update_count`, and `defunct`. When placed from a recipe, these are populated from the Recipe's values. Entities have a `cargo` slot (`CargoType | None`, default None) for carrying resources, and an `extras` slot (e.g. `BeltExtras`) copied from the recipe at placement.
+**Tick driver**: `engine/tick.py` exports `tick(entity_board) -> int` — a two-phase simulation step. Phase 1 iterates entities in ascending ID order: increments `update_counter` by `speed`, fires when counter reaches 1.0 (excess discarded), skips intent computation for defunct entities. Phase 2 applies collected intents. After both phases, `update_count` is incremented for all fired entities and `entity_board.tick_count` advances. The Board Info panel displays the current tick count and a "Step Tick" button for manual advancement.
+**Cargo + belts (Step 5)**: `CargoType` enum (8 members: RED through ELECTRON) in `engine/cargo.py`. Entities carry `cargo: CargoType | None`. Belt behavior is the first implemented tick behavior: belts with cargo push to their output neighbor; empty belts pull from their input neighbor. Intent types: `PullCargoIntent` and `PushCargoIntent`. Intents resolve via guards (source must still have cargo, target must still be empty). Belt I/O offsets are stored in `BeltExtras` (on Recipe and Entity), rotated to world coordinates at intent time. Cargo is visualized via MINO_STRUCT: a second per-mino float (`cargo_hue`) drives a centered colored dot in the fragment shader. Debug UI in Board Info lets you spawn cargo on selected belts.
 **Recipe & inventory**: A `Recipe` (frozen dataclass) is the blueprint for placing an Entity: mino configuration (list of `MinoTemplate`), entity type, tier, speed, productivity. `PlayerState` holds the recipe registry and inventory (recipe_id -> count). 7 starting recipes are created at game start via `create_starting_recipes()`, one per `EntityType`, each with a random tetromino species. The player starts with 5 copies of each recipe.
 **Placement mode**: Click an inventory item to enter placement mode. A ghost entity follows the cursor (rendered via SelectionBoard with white/red conflict tinting). Left-click places (inventory decrements). Right-click or Escape cancels. R/Shift-R rotates the ghost.
 **Selection**: Click to select/deselect entities. Left-drag on empty space for box-select. Left-drag on a selected mino for drag-to-move. Right-click to toggle persistent move mode. R/Shift-R to rotate selection around cursor. X to delete selection (returns recipe-based entities to inventory). Conflict-aware: entities that can't be placed back (overlapping board content) remain selected; selecting an entity that overlaps existing selection is rejected.
@@ -37,16 +38,22 @@ engine/
     board.py     MinoBoard: grid + mino dict + adjacency graph + _mino_data + dirty flags
     selection_board.py  SelectionBoard: floating minos, no collision, no adjacency
     entity_type.py  EntityType IntEnum: BELT, SPLITTER, BRIDGE, ASSEMBLER, DRILL, LAB, PYLON
+    cargo.py     CargoType IntEnum (8 members: RED..ELECTRON). CARGO_HUES lookup dict.
     entity.py    Entity: wraps a list of Minos with entity ID + recipe_id + tick fields
-                 (speed, productivity, entity_type, update_counter, update_count, defunct).
+                 (speed, productivity, entity_type, update_counter, update_count, defunct)
+                 + cargo slot (CargoType | None) + extras slot (BeltExtras | None).
                  Separate entity_id_provider.
     entity_board.py  EntityBoard: wraps MinoBoard, tracks entity membership (_entities,
                      _mino_to_entity), tick_count. Rollback-safe add() for multi-mino entities.
+                     Syncs cargo visuals on add().
     tick.py      tick(entity_board) -> int: two-phase tick driver. Speed accumulation,
-                 update_counter mechanics, intent scaffolding. No behaviors yet.
+                 update_counter mechanics. Belt behavior: _compute_belt_intent (push/pull),
+                 _apply_intent (cargo transfer with guards). Intent types: PullCargoIntent,
+                 PushCargoIntent. Offset rotation via _ROT_OFFSETS.
     recipe.py    Recipe (frozen dataclass): entity blueprint (minos, type, tier, speed,
-                 productivity, cost). MinoTemplate NamedTuple (species + local_transform).
-                 create_starting_recipes() builds the 7 tier-0 recipes.
+                 productivity, cost, extras). MinoTemplate NamedTuple (species + local_transform).
+                 BeltExtras (frozen dataclass): input_offset, output_offset.
+                 create_starting_recipes() builds the 7 tier-0 recipes (belt recipe gets BeltExtras).
     player_state.py  PlayerState: recipe registry + inventory (recipe_id -> count).
                      add_recipe(), consume(), can_place(), add_to_inventory().
 render/
@@ -143,6 +150,8 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 - `update_counter: float` — accumulates `speed` each tick; fires when >= 1.0. Always starts at 0.
 - `update_count: int` — monotonic count of completed updates (for deterministic tiebreaks). Always starts at 0.
 - `defunct: bool` — if True, entity fires (counter consumed) but skips intent computation.
+- `cargo: CargoType | None` — the cargo this entity is carrying. `None` = empty. Single-unit.
+- `extras` — type-specific data copied from recipe at placement. `BeltExtras` for belts, `None` for others.
 - Currently every entity has exactly one mino (except bridge recipes which have two). Multi-mino entities arrive in later game spec steps.
 - `Entity.release()` returns the entity ID to the pool but does NOT release mino IDs (those are released separately).
 - Entity has no transform of its own — its minos hold their own transforms.
@@ -157,9 +166,10 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 - The orchestrator's `_selected_entities` dict holds Entity objects while their minos are in the SelectionBoard. Entities move between `entity_board._entities` and `_selected_entities` as they are selected/deselected.
 
 ### Mino Data (GPU Mirror)
-- `MinoBoard._mino_data`: flat `np.float32` array of size `MAX_MINOS`. Allocated once, never reallocated.
-- Index 0 is unused (ID 0 = empty). `_mino_data[mino.id]` holds that mino's hue.
-- `_mino_data_dirty` / `_grid_dirty` flags gate GPU uploads. Set `True` on add/remove, cleared by the renderer after upload.
+- `MinoBoard._mino_data`: `np.float32` array of shape `(MAX_MINOS, 2)`. Allocated once, never reallocated.
+- Index 0 is unused (ID 0 = empty). `_mino_data[mino_id, 0]` = hue, `_mino_data[mino_id, 1]` = cargo_hue.
+- `cargo_hue`: -1.0 = no cargo (sentinel), 0.0..1.0 = cargo hue, 1.0 = electron (rendered white).
+- `_mino_data_dirty` / `_grid_dirty` flags gate GPU uploads. Set `True` on add/remove/cargo change, cleared by the renderer after upload.
 - Marked with `// MINO_STRUCT` sentinels -- grep for this to find all sites that bake in the struct layout.
 
 ### Adjacency Graph
@@ -191,11 +201,11 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 ### GPU Resources (owned by `GridRenderer`)
 - **Grid texture**: `usampler2D`, size `(width, height)`, 1 component, `u4` dtype. NEAREST filtering.
 - **Selection grid texture**: same format/size, for the selection overlay.
-- **Mino SSBO**: `std430` buffer, binding 0. `MAX_MINOS * 4` bytes (one float per mino for hue). `// MINO_STRUCT`
+- **Mino SSBO**: `std430` buffer, binding 0. `MAX_MINOS * 8` bytes (two floats per mino: hue + cargo_hue). `// MINO_STRUCT`
 - **Camera**: owns the render target framebuffer (RGBA texture), the shader program, and the fullscreen-quad VAO.
 
 ### Fragment Shader (`render/shaders/camera.frag`)
-Single-pass: pan/zoom/aspect math produces a UV, converted to an integer cell coordinate via `texelFetch` on the grid texture. The cell's mino ID indexes into the SSBO to get the hue, which is converted to RGB via `hsv2rgb(hue, 0.8, 1.0)`. Selection grid wins where non-zero, with tint indicating placement legality (white=legal, red=conflict). A `selection_box` uniform draws a 1-pixel-wide white frame when active. Empty cells (ID 0) render near-black. Out-of-bounds renders dark gray.
+Single-pass: pan/zoom/aspect math produces a UV, converted to an integer cell coordinate via `texelFetch` on the grid texture. The cell's mino ID indexes into the SSBO to get the hue, which is converted to RGB via `hsv2rgb(hue, 0.8, 1.0)`. If the mino's `cargo_hue >= 0.0`, a centered colored dot (inner 40% of cell) is drawn using the cargo hue color. Selection grid wins where non-zero, with tint indicating placement legality (white=legal, red=conflict). A `selection_box` uniform draws a 1-pixel-wide white frame when active. Empty cells (ID 0) render near-black. Out-of-bounds renders dark gray.
 
 ### Zoom
 Scroll-wheel zoom via `Camera.zoom_at_cursor()`. The math keeps the grid cell under the cursor fixed by adjusting `center_x/y` simultaneously with the zoom level: `center_new = center_old + ndc * (1/(2*zoom_old) - 1/(2*zoom_new))`.
@@ -231,6 +241,12 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 | Ghost via SelectionBoard | Placement ghost reuses existing selection overlay | Zero shader changes; white/red conflict tinting works automatically |
 | Delete returns to inventory | X key checks `recipe_id`, calls `add_to_inventory()` | Natural UX; entities are not permanently destroyed |
 | Cost dict uses placeholder keys | `dict` with string keys until CargoType (Step 5) | `cost` is never checked in Step 3; field shape matches spec |
+| Entity.cargo is single-unit | `CargoType \| None`, not a dict | Spec Section 3.3: each entity holds exactly one unit of cargo |
+| Entity.extras copied from recipe | `extras` field on Entity, not looked up from PlayerState | Tick driver only has access to EntityBoard, not PlayerState; avoids coupling |
+| Belt I/O offsets in BeltExtras | `input_offset` and `output_offset` are local coordinates | Rotated to world coords at intent time using same math as Transform |
+| Intent types are dataclasses | PullCargoIntent, PushCargoIntent | Simple, distinguishable, extensible for future behaviors |
+| Sequential intent application | No conflict grouping for Step 5 | Belt chains have no conflicts; proper grouping deferred to Step 6 (splitters) |
+| Cargo visual via MINO_STRUCT | Second float `cargo_hue` in SSBO, rendered as centered dot | No separate overlay pass; leverages existing single-pass shader |
 | Entity speed default 0.0 | Test/legacy entities never fire | Safe default; active entities get speed from recipe at placement |
 | tick() is a free function | `engine/tick.py` exports `tick(entity_board)` | Tick driver is simulation logic, not spatial bookkeeping; keeps EntityBoard focused |
 | tick_count on EntityBoard | Single integer, incremented by tick() | Simplest place for global tick state; avoids a separate TickState object |
@@ -238,10 +254,10 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 
 ## Future Plans
 
-See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-4 are complete. Upcoming steps:
+See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-5 are complete. Upcoming steps:
 
-- **Step 5**: Cargo + belts — CargoType enum, belt behavior, push-acceptor rule.
-- **Steps 6-8**: Splitters, bridges, drills, pylons, ore patches, pylon power gating.
+- **Step 6**: Splitters + bridges — splitter round-robin output, bridge tunnel behavior.
+- **Steps 7-8**: Drills, ore patches, pylons, pylon power gating.
 - **Steps 9-10**: Assemblers, labs, research progress.
 - **Steps 11-13**: Research engine, challenge generation, recipe minting, defunct handling.
 
@@ -276,3 +292,10 @@ When working on this project:
 23. Entity's `update_counter` accumulates `speed` each tick, fires when >= 1.0, then subtracts 1.0 (excess clamped to 0). `update_count` increments for every fired entity, even defunct ones. This counter is used for deterministic tiebreaking (`update_count % option_count`).
 24. Entities created without a recipe (tests, legacy) have `speed=0.0` and `entity_type=None`. They never fire during tick simulation. Always pass `entity_type`, `speed`, and `productivity` when creating entities from recipes.
 25. Selected entities (in SelectionBoard) are not in `entity_board._entities`, so they are automatically excluded from tick processing. No special handling needed.
+26. `CargoType` (IntEnum, 8 members) lives in `engine/cargo.py`. `CARGO_HUES` maps CargoType to float hue (None for ELECTRON = white). Cargo is a single-unit slot on Entity (`cargo: CargoType | None`).
+27. Belt behavior is implemented inline in `engine/tick.py` (not a separate behaviors module). When more entity types get behaviors (Step 6+), consider extracting to `game/behaviors/`. The dispatch point is `_compute_intent()` which switches on `entity.entity_type`.
+28. `BeltExtras` (frozen dataclass) stores `input_offset` and `output_offset` as `(x, y)` tuples in local coordinates. These are rotated to world coordinates at intent time using `_ROT_OFFSETS` in tick.py — the same rotation math as `Transform._ROT`. Verify rotation consistency if either changes.
+29. `Entity.extras` is set from `recipe.extras` at placement time (in `manager.py`'s `enter_place_mode`). If you add a new extras type for another entity type, the pattern is: create a frozen dataclass, set it on the recipe in `create_starting_recipes()`, and read it in `_compute_intent()`.
+30. Cargo visuals are driven by `_mino_data[mino_id, 1]` (cargo_hue). The shader draws a centered dot in the inner 40% of the cell when `cargo_hue >= 0.0`. Cargo hue is synced via `_sync_cargo_visual()` in tick.py (after intent application) and `EntityBoard._sync_cargo_visual()` (after add). When spawning cargo via debug UI, the sync happens automatically when the entity is deselected back to the board (via `EntityBoard.add()`).
+31. Intent conflict resolution is deferred to Step 6. Currently intents are applied sequentially in entity-ID order. For belt chains this is correct because no two belts contest the same source/target. When splitters are added, group intents by contested resource and resolve via `target.update_count % bidder_count`.
+32. The debug "Spawn Cargo" UI in Board Info only appears when there are selected belt entities with `cargo is None`. It sets `entity.cargo` directly on the selected entity (which is in SelectionBoard, not MinoBoard). The visual sync happens when the entity is deselected back to the board.

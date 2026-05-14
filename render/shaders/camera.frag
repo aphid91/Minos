@@ -11,6 +11,7 @@ uniform vec4 selection_box;   // (x0, y0, x1, y1) in grid-cell coords; vec4(0) =
 // MINO_STRUCT
 struct Mino {
     float hue;
+    float cargo_hue;  // -1.0 = no cargo, 0.0..1.0 = cargo hue, 1.0 = electron (white)
 };
 
 // MINO_STRUCT
@@ -66,6 +67,10 @@ void main() {
     uint board_id = texelFetch(grid_tex, cell, 0).r;
     uint sel_id   = texelFetch(selection_grid_tex, cell, 0).r;
 
+    // Fractional position within the cell (0..1)
+    vec2 cell_f = canvas_uv * vec2(size);
+    vec2 cell_frac = fract(cell_f);
+
     if (sel_id != 0u) {
         // MINO_STRUCT
         float hue = minos[sel_id].hue;
@@ -75,7 +80,26 @@ void main() {
     } else if (board_id != 0u) {
         // MINO_STRUCT
         float hue = minos[board_id].hue;
-        fragColor = vec4(hsv2rgb(vec3(hue, 0.8, 1.0)), 1.0);
+        float cargo_hue = minos[board_id].cargo_hue;
+        vec3 base = hsv2rgb(vec3(hue, 0.8, 1.0));
+
+        // Cargo indicator: centered colored dot (inner 40% of cell)
+        if (cargo_hue >= 0.0) {
+            vec2 d = abs(cell_frac - 0.5);
+            if (d.x < 0.2 && d.y < 0.2) {
+                vec3 cargo_color;
+                if (cargo_hue >= 0.999) {
+                    cargo_color = vec3(1.0);  // electron = white
+                } else {
+                    cargo_color = hsv2rgb(vec3(cargo_hue, 0.9, 1.0));
+                }
+                fragColor = vec4(cargo_color, 1.0);
+            } else {
+                fragColor = vec4(base, 1.0);
+            }
+        } else {
+            fragColor = vec4(base, 1.0);
+        }
     } else {
         fragColor = vec4(0.05, 0.0, 0.0, 1.0);
     }

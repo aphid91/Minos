@@ -1,17 +1,114 @@
 """Two-phase tick driver (Section 4 of the game spec).
 
-Step 4 scaffolding: speed accumulation, update_counter mechanics,
-update_count incrementing.  No behaviors -- compute_intent returns None.
+Drives entity behaviors each tick: Phase 1 computes intents against
+start-of-tick state, Phase 2 applies them.  Belt behavior (Step 5)
+is the first implemented behavior.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from .entity_type import EntityType
+from .cargo import CARGO_HUES
 
 if TYPE_CHECKING:
     from .entity_board import EntityBoard
     from .entity import Entity
 
+
+# ── Intent dataclasses ────────────────────────────────────────────
+
+@dataclass
+class PullCargoIntent:
+    """Belt/splitter/bridge wants to pull cargo from source into itself."""
+    source_id: int    # entity to pull cargo from
+    target_id: int    # the pulling entity (belt itself)
+
+
+@dataclass
+class PushCargoIntent:
+    """Belt/splitter/bridge wants to push its cargo to target."""
+    source_id: int    # the pushing entity (belt itself)
+    target_id: int    # entity to push cargo to
+
+
+# ── Offset rotation (matches Transform._ROT row-vector convention) ──
+
+_ROT_OFFSETS = [
+    lambda x, y: (x, y),       # orientation 0: identity
+    lambda x, y: (-y, x),      # orientation 1: 90 CCW
+    lambda x, y: (-x, -y),     # orientation 2: 180
+    lambda x, y: (y, -x),      # orientation 3: 270 CCW
+]
+
+
+def _world_offset(offset, orientation, world_x, world_y):
+    """Rotate a local offset by orientation and translate to world coords."""
+    rx, ry = _ROT_OFFSETS[orientation](offset[0], offset[1])
+    return (world_x + rx, world_y + ry)
+
+
+# ── Push-acceptor rule ────────────────────────────────────────────
+
+_PUSH_ACCEPTORS = frozenset({
+    EntityType.BELT,
+    EntityType.SPLITTER,
+    EntityType.BRIDGE,
+    # EntityType.ASSEMBLER — deferred to Step 9
+})
+
+
+def _can_accept_push(target) -> bool:
+    """Can this entity accept a cargo push?"""
+    return target.entity_type in _PUSH_ACCEPTORS and target.cargo is None
+
+
+# ── Cargo visual sync helper ─────────────────────────────────────
+
+def _sync_cargo_visual(entity, mino_board):
+    """Update mino_data cargo_hue for all minos in entity."""
+    if entity.cargo is not None:
+        hue = CARGO_HUES[entity.cargo]
+        cargo_hue = hue if hue is not None else 1.0  # 1.0 = white sentinel for electron
+    else:
+        cargo_hue = -1.0  # no cargo sentinel
+    for mino in entity.minos:
+        mino_board._mino_data[mino._id, 1] = cargo_hue
+    mino_board._mino_data_dirty = True
+
+
+# ── Belt behavior ─────────────────────────────────────────────────
+
+def _compute_belt_intent(entity, entity_board):
+    """Compute a belt's intent: pull when empty, push when full."""
+    extras = entity.extras
+    if extras is None:
+        return None
+
+    # Get world origin and orientation from the first mino
+    mino = entity.minos[0]
+    wx, wy = mino.transform.x, mino.transform.y
+    orientation = mino.transform.orientation
+
+    if entity.cargo is None:
+        # Try to pull from input
+        ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
+        source = entity_board.entity_at(ix, iy)
+        if source is not None and source.cargo is not None:
+            return PullCargoIntent(source_id=source.id, target_id=entity.id)
+    else:
+        # Try to push to output
+        ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+        target = entity_board.entity_at(ox, oy)
+        if target is not None and _can_accept_push(target):
+            return PushCargoIntent(source_id=entity.id, target_id=target.id)
+
+    return None
+
+
+# ── Tick driver ───────────────────────────────────────────────────
 
 def tick(entity_board: EntityBoard) -> int:
     """Execute one tick: two-phase update over all entities.
@@ -47,16 +144,18 @@ def tick(entity_board: EntityBoard) -> int:
             continue
 
         # Step 5: Pylon power check (assembler/drill/lab need pylon overlap)
-        # Step 4 scaffolding: no pylon check yet (no behaviors exist).
+        # TODO: Step 8 — pylon power gating
 
-        # Step 6: Compute intent (Step 4: always None)
+        # Step 6: Compute intent
         intent = _compute_intent(entity, entity_board)
         if intent is not None:
             intents.append((entity, intent))
 
     # ── Phase 2: Apply ───────────────────────────────────────────
-    # Step 4 scaffolding: no intents to apply.  Future steps will sort
-    # intents by type priority, resolve conflicts, then apply each.
+    # TODO: Step 6+ — group intents by contested resource, resolve
+    # conflicts via target.update_count % bidder_count.  For Step 5
+    # (belt chains only), sequential application is correct because
+    # no two belts contest the same source or target in a chain.
     for entity, intent in intents:
         _apply_intent(intent, entity, entity_board)
 
@@ -71,19 +170,24 @@ def tick(entity_board: EntityBoard) -> int:
 
 
 def _compute_intent(entity, entity_board):
-    """Dispatch to the entity type's behavior to compute an intent.
-
-    Step 4 scaffolding: always returns None (no behaviors implemented).
-    Future steps will switch on entity.entity_type and call the
-    appropriate behavior module.
-    """
+    """Dispatch to the entity type's behavior to compute an intent."""
+    if entity.entity_type == EntityType.BELT:
+        return _compute_belt_intent(entity, entity_board)
     return None
 
 
 def _apply_intent(intent, entity, entity_board):
-    """Apply a single resolved intent.
-
-    Step 4 scaffolding: unreachable (no intents produced).
-    Future steps will switch on intent type.
-    """
-    pass
+    """Apply a single resolved intent."""
+    if isinstance(intent, (PullCargoIntent, PushCargoIntent)):
+        source = entity_board._entities.get(intent.source_id)
+        target = entity_board._entities.get(intent.target_id)
+        if source is None or target is None:
+            return
+        # Guard: source must still have cargo, target must still be empty
+        if source.cargo is not None and target.cargo is None:
+            target.cargo = source.cargo
+            source.cargo = None
+            # Sync visuals for both entities
+            mb = entity_board.mino_board
+            _sync_cargo_visual(source, mb)
+            _sync_cargo_visual(target, mb)

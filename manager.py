@@ -334,7 +334,8 @@ class Orchestrator:
         ghost = Entity(minos, recipe_id=recipe.id,
                        entity_type=recipe.entity_type,
                        speed=recipe.speed,
-                       productivity=recipe.productivity)
+                       productivity=recipe.productivity,
+                       extras=recipe.extras)
 
         # Place ghost minos on selection board for rendering
         for mino in ghost.minos:

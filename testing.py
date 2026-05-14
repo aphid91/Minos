@@ -4,8 +4,8 @@ Run: python testing.py
 """
 
 from engine import (Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard,
-                    EntityType, Recipe, MinoTemplate, create_starting_recipes, PlayerState,
-                    tick)
+                    EntityType, Recipe, MinoTemplate, BeltExtras, create_starting_recipes,
+                    PlayerState, CargoType, CARGO_HUES, tick)
 from engine.mino import id_provider
 from engine.entity import entity_id_provider
 from engine.recipe import reset_recipe_ids
@@ -500,7 +500,7 @@ def test_species_mino_on_board():
     expected_cells = set(map(tuple, m.world_cells()))
     for x, y in expected_cells:
         assert int(board._grid[x, y]) == m._id, f"Cell ({x},{y}) should be occupied"
-    assert board._mino_data[m._id] == t_species.hue
+    assert board._mino_data[m._id, 0] == t_species.hue  # MINO_STRUCT [hue, cargo_hue]
     print("  PASS: test_species_mino_on_board")
 
 
@@ -832,6 +832,264 @@ def test_tick_multiple_speeds():
     print("  PASS: test_tick_multiple_speeds")
 
 
+# ── Cargo + belt tests (Step 5) ─────────────────────────────────────
+
+def test_cargo_type_enum():
+    """CargoType has 8 members with correct values."""
+    assert len(CargoType) == 8
+    assert CargoType.RED == 0
+    assert CargoType.ELECTRON == 7
+    for ct in CargoType:
+        assert ct in CARGO_HUES
+    print("  PASS: test_cargo_type_enum")
+
+
+def test_entity_cargo_slot():
+    """Entity has cargo field, defaults to None."""
+    id_provider.reset()
+    entity_id_provider.reset()
+    m = Mino(np.array([[0, 0]]), Transform(0, 0))
+    e = Entity([m])
+    assert e.cargo is None
+    e.cargo = CargoType.RED
+    assert e.cargo == CargoType.RED
+    e.cargo = None
+    assert e.cargo is None
+    m.release()
+    e.release()
+    print("  PASS: test_entity_cargo_slot")
+
+
+def test_entity_extras_slot():
+    """Entity has extras field, defaults to None."""
+    id_provider.reset()
+    entity_id_provider.reset()
+    m = Mino(np.array([[0, 0]]), Transform(0, 0))
+    extras = BeltExtras(input_offset=(-1, 0), output_offset=(1, 0))
+    e = Entity([m], extras=extras)
+    assert e.extras is extras
+    assert e.extras.input_offset == (-1, 0)
+    m.release()
+    e.release()
+    print("  PASS: test_entity_extras_slot")
+
+
+def test_belt_starting_recipe_has_extras():
+    """Starting belt recipe has BeltExtras with input/output offsets."""
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+    assert belt_recipe.extras is not None
+    assert isinstance(belt_recipe.extras, BeltExtras)
+    assert belt_recipe.extras.input_offset != belt_recipe.extras.output_offset
+    # Non-belt recipes should have no extras
+    for r in recipes:
+        if r.entity_type != EntityType.BELT:
+            assert r.extras is None, f"{r.name} should have no extras"
+    print("  PASS: test_belt_starting_recipe_has_extras")
+
+
+def _make_belt_chain(eb, belt_recipe, count, start_x=5, start_y=5):
+    """Place `count` belts in a horizontal chain at orientation 0.
+
+    Returns list of Entity objects. Each belt's output aligns with the
+    next belt's input (left-to-right flow).
+    """
+    species = belt_recipe.minos[0].species
+    max_x = max(c[0] for c in species.cells)
+    belt_width = max_x + 1  # footprint width along x axis
+
+    belts = []
+    for i in range(count):
+        m = Mino(species, Transform(start_x + i * belt_width, start_y, 0))
+        e = Entity([m], recipe_id=belt_recipe.id,
+                   entity_type=EntityType.BELT,
+                   speed=belt_recipe.speed,
+                   productivity=belt_recipe.productivity,
+                   extras=belt_recipe.extras)
+        assert eb.add(e), f"Belt {i} placement failed"
+        belts.append(e)
+    return belts
+
+
+def test_belt_push_single():
+    """A belt with cargo pushes to an adjacent empty belt."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+
+    belts = _make_belt_chain(eb, belt_recipe, 2)
+
+    # Give cargo to belt 0
+    belts[0].cargo = CargoType.RED
+
+    # Fire: speed=0.25 -> fires on tick 4
+    for _ in range(4):
+        tick(eb)
+
+    assert belts[0].cargo is None, "Belt 0 should have pushed cargo"
+    assert belts[1].cargo == CargoType.RED, "Belt 1 should have received cargo"
+    print("  PASS: test_belt_push_single")
+
+
+def test_belt_pull_single():
+    """A belt without extras can't pull, but a belt next to a cargo-carrying
+    non-belt entity at its input offset can pull from it."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+
+    # Place one belt
+    species = belt_recipe.minos[0].species
+    m = Mino(species, Transform(5, 5, 0))
+    belt = Entity([m], recipe_id=belt_recipe.id,
+                  entity_type=EntityType.BELT,
+                  speed=belt_recipe.speed,
+                  productivity=belt_recipe.productivity,
+                  extras=belt_recipe.extras)
+    assert eb.add(belt)
+
+    # Place a non-belt entity at the belt's input position (to act as a source)
+    # Input offset is (min_x - 1, min_y) relative to belt's origin at (5, 5)
+    input_world_x = 5 + belt_recipe.extras.input_offset[0]
+    input_world_y = 5 + belt_recipe.extras.input_offset[1]
+    source_mino = Mino(np.array([[0, 0]]), Transform(input_world_x, input_world_y, 0))
+    source = Entity([source_mino], entity_type=EntityType.DRILL, speed=0.0,
+                    cargo=CargoType.BLUE)
+    assert eb.add(source)
+
+    assert belt.cargo is None
+    assert source.cargo == CargoType.BLUE
+
+    # Fire belt (speed=0.25 -> tick 4)
+    for _ in range(4):
+        tick(eb)
+
+    assert belt.cargo == CargoType.BLUE, "Belt should have pulled cargo from source"
+    assert source.cargo is None, "Source should have lost cargo"
+    print("  PASS: test_belt_pull_single")
+
+
+def test_belt_push_blocked():
+    """Belt cannot push cargo to a target that already has cargo."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+
+    belts = _make_belt_chain(eb, belt_recipe, 2)
+    belts[0].cargo = CargoType.RED
+    belts[1].cargo = CargoType.BLUE
+
+    for _ in range(4):
+        tick(eb)
+
+    assert belts[0].cargo == CargoType.RED, "Belt 0 should still have cargo (push blocked)"
+    assert belts[1].cargo == CargoType.BLUE, "Belt 1 should still have its cargo"
+    print("  PASS: test_belt_push_blocked")
+
+
+def test_belt_no_target():
+    """Belt at end of chain holds its cargo (no entity at output)."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+
+    belts = _make_belt_chain(eb, belt_recipe, 1)
+    belts[0].cargo = CargoType.GREEN
+
+    for _ in range(4):
+        tick(eb)
+
+    assert belts[0].cargo == CargoType.GREEN, "Belt should hold cargo (no output target)"
+    print("  PASS: test_belt_no_target")
+
+
+def test_five_belt_chain():
+    """Acceptance test: chain of 5 belts, cargo traverses end-to-end.
+
+    Speed = 0.25 -> fires every 4 ticks.
+    Cargo moves one belt per fire cycle (push from current, pull fails on next
+    because push already moved it).
+    4 hops needed (belt 0->1, 1->2, 2->3, 3->4) = 4 fire cycles = 16 ticks.
+    """
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+
+    belts = _make_belt_chain(eb, belt_recipe, 5)
+    belts[0].cargo = CargoType.RED
+
+    # After 4 ticks: first fire cycle, cargo moves to belt 1
+    for _ in range(4):
+        tick(eb)
+    assert belts[0].cargo is None, "Belt 0 should be empty after first fire"
+    assert belts[1].cargo == CargoType.RED, "Belt 1 should have cargo after first fire"
+
+    # After 8 ticks: cargo on belt 2
+    for _ in range(4):
+        tick(eb)
+    assert belts[1].cargo is None
+    assert belts[2].cargo == CargoType.RED
+
+    # After 12 ticks: cargo on belt 3
+    for _ in range(4):
+        tick(eb)
+    assert belts[2].cargo is None
+    assert belts[3].cargo == CargoType.RED
+
+    # After 16 ticks: cargo on belt 4 (last belt)
+    for _ in range(4):
+        tick(eb)
+    assert belts[3].cargo is None
+    assert belts[4].cargo == CargoType.RED
+
+    # After 20 ticks: cargo stays on belt 4 (no output target)
+    for _ in range(4):
+        tick(eb)
+    assert belts[4].cargo == CargoType.RED, "Cargo should stay on last belt"
+
+    # All other belts empty
+    for i in range(4):
+        assert belts[i].cargo is None, f"Belt {i} should be empty"
+
+    print("  PASS: test_five_belt_chain")
+
+
+def test_cargo_visual_sync():
+    """Cargo visual data is synced to mino_data when intents apply."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+
+    belts = _make_belt_chain(eb, belt_recipe, 2)
+    belts[0].cargo = CargoType.RED
+    # Manually sync visuals for belt 0 (normally done by debug UI or placement)
+    from engine.tick import _sync_cargo_visual
+    _sync_cargo_visual(belts[0], eb.mino_board)
+
+    # Check that belt 0's mino has cargo_hue set
+    m0_id = belts[0].minos[0]._id
+    assert eb.mino_board._mino_data[m0_id, 1] == CARGO_HUES[CargoType.RED]
+
+    # Fire ticks until cargo moves
+    for _ in range(4):
+        tick(eb)
+
+    # After move: belt 0 should have cargo_hue = -1.0, belt 1 should have RED hue
+    assert eb.mino_board._mino_data[m0_id, 1] == -1.0, "Belt 0 should show no cargo"
+    m1_id = belts[1].minos[0]._id
+    assert eb.mino_board._mino_data[m1_id, 1] == CARGO_HUES[CargoType.RED], \
+        "Belt 1 should show RED cargo"
+
+    print("  PASS: test_cargo_visual_sync")
+
+
 # ── Runner ─────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -875,4 +1133,16 @@ if __name__ == "__main__":
     test_tick_zero_speed_never_fires()
     test_tick_deterministic_order()
     test_tick_multiple_speeds()
+    print()
+    print("Running cargo + belt tests (Step 5)...")
+    test_cargo_type_enum()
+    test_entity_cargo_slot()
+    test_entity_extras_slot()
+    test_belt_starting_recipe_has_extras()
+    test_belt_push_single()
+    test_belt_pull_single()
+    test_belt_push_blocked()
+    test_belt_no_target()
+    test_five_belt_chain()
+    test_cargo_visual_sync()
     print("\nAll tests passed!")

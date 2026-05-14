@@ -10,6 +10,9 @@ import glfw
 from imgui_bundle import imgui
 from imgui_bundle.python_backends import glfw_backend
 
+from engine.cargo import CargoType
+from engine.entity_type import EntityType
+
 
 class UIBase:
     """Minimal imgui/glfw integration — routes events, owns no app state."""
@@ -141,6 +144,21 @@ class UIBase:
             imgui.text(f"Entities: {len(eb._entities)}")
             if imgui.button("Step Tick"):
                 self.orchestrator.step_tick()
+
+            # ── Debug: Spawn Cargo (Step 5) ──────────────────────
+            selected = self.orchestrator._selected_entities
+            empty_belts = [e for e in selected.values()
+                           if e.entity_type == EntityType.BELT
+                           and e.cargo is None]
+            if empty_belts:
+                imgui.separator()
+                imgui.text("Spawn Cargo (debug)")
+                for ct in CargoType:
+                    if imgui.button(f"{ct.name}##{ct.value}"):
+                        empty_belts[0].cargo = ct
+                        break
+                    imgui.same_line()
+                imgui.new_line()
         imgui.end()
 
         # ── Inventory panel ──────────────────────────────────────

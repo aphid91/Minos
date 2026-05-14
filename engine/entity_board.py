@@ -1,4 +1,5 @@
 from .board import MinoBoard
+from .cargo import CARGO_HUES
 from .entity import Entity
 
 
@@ -48,6 +49,11 @@ class EntityBoard:
         self._entities[entity_id] = entity
         for mino in entity.minos:
             self._mino_to_entity[mino._id] = entity_id
+
+        # Sync cargo visuals if entity has cargo
+        if entity.cargo is not None:
+            self._sync_cargo_visual(entity)
+
         return True
 
     def remove(self, entity_id: int) -> Entity | None:
@@ -79,6 +85,17 @@ class EntityBoard:
     def entity_for_mino(self, mino_id: int) -> int | None:
         """Return the entity_id that owns this mino, or None."""
         return self._mino_to_entity.get(mino_id)
+
+    def _sync_cargo_visual(self, entity: Entity) -> None:
+        """Update mino_data cargo_hue for all minos in entity."""
+        if entity.cargo is not None:
+            hue = CARGO_HUES[entity.cargo]
+            cargo_hue = hue if hue is not None else 1.0  # 1.0 = electron (white)
+        else:
+            cargo_hue = -1.0
+        for mino in entity.minos:
+            self.mino_board._mino_data[mino._id, 1] = cargo_hue
+        self.mino_board._mino_data_dirty = True
 
     def __repr__(self) -> str:
         return (f"EntityBoard({self.width}x{self.height}, "
