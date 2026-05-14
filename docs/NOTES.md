@@ -6,9 +6,11 @@ Minos is a Python prototype for an engine that renders and manipulates polyomino
 
 ## Current State
 
-**Data model**: Transform, Mino, MinoBoard, SelectionBoard classes in `engine/`.
-**Selection**: Click to select/deselect minos. Left-drag on empty space for box-select. Left-drag on a selected mino for drag-to-move. Right-click to toggle persistent move mode. R/Shift-R to rotate selection around cursor. X to delete selection. Conflict-aware: minos that can't be placed back (overlapping board minos) remain selected; selecting a mino that overlaps existing selection is rejected.
-**Rendering**: GPU rendering via moderngl. The grid is uploaded as a uint32 texture, per-mino data lives in an SSBO, and a single fullscreen-quad fragment shader does cell lookup + HSV coloring in one pass. Selection overlay renders with tint (white=legal, red=conflict). Drag box rendered as a white 1-pixel frame via `selection_box` uniform. Camera provides pan (WASD) and scroll-wheel zoom (cursor-centered).
+**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species classes in `engine/`.
+**Species**: Every Mino has a species (one of 7 tetrominos: I, O, T, S, Z, L, J). Species determines the Mino's shape and color (hue). The Mino constructor accepts either a `Species` object (shape and hue derived from it) or a raw shape array (species=None, random hue — used in tests and for future special minos like research board white-line cells). The 7 species are defined as frozen dataclasses in `engine/species.py` with lookup dicts `SPECIES_BY_NAME` and `SPECIES_BY_ID`.
+**Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering.
+**Selection**: Click to select/deselect entities. Left-drag on empty space for box-select. Left-drag on a selected mino for drag-to-move. Right-click to toggle persistent move mode. R/Shift-R to rotate selection around cursor. X to delete selection. Conflict-aware: entities that can't be placed back (overlapping board content) remain selected; selecting an entity that overlaps existing selection is rejected.
+**Rendering**: GPU rendering via moderngl. The grid is uploaded as a uint32 texture, per-mino data lives in an SSBO, and a single fullscreen-quad fragment shader does cell lookup + HSV coloring in one pass. Selection overlay renders with tint (white=legal, red=conflict). Drag box rendered as a white 1-pixel frame via `selection_box` uniform. Camera provides pan (WASD) and scroll-wheel zoom (cursor-centered). Entities are invisible to the GPU — rendering is purely mino-level.
 **Window**: glfw + imgui_bundle with docking. Viewport panel (delegated to `viewport.py`) and Board Info panel.
 
 
@@ -19,13 +21,19 @@ main.py          Entry point (glfw window, moderngl context, main loop)
 ui.py            ImGui plumbing (callbacks, frame lifecycle, event routing)
 viewport.py      Viewport window: render target display, hovered/focused state,
                  mouse/scroll event routing to orchestrator (viewport_hovered gate)
-manager.py       Orchestrator (selection state machine, move mode, conflict logic,
-                 wires viewport + engine + renderer, drives frame loop)
+manager.py       Orchestrator (entity-aware selection state machine, move mode, conflict
+                 logic, wires viewport + engine + renderer, drives frame loop)
 engine/
     transform.py Transform: x, y, orientation (0-3 = cardinal rotations)
-    mino.py      Mino: shape + transform + id + hue. IdProvider singleton. MAX_MINOS constant.
+    species.py   Species: frozen dataclass (id, name, cells, hue). 7 tetromino constants.
+                 ALL_SPECIES, SPECIES_BY_NAME, SPECIES_BY_ID lookups.
+    mino.py      Mino: species + transform + id + hue. IdProvider singleton. MAX_MINOS constant.
+                 Dual-path constructor: Mino(species, transform) or Mino(shape_array, transform).
     board.py     MinoBoard: grid + mino dict + adjacency graph + _mino_data + dirty flags
     selection_board.py  SelectionBoard: floating minos, no collision, no adjacency
+    entity.py    Entity: wraps a list of Minos with entity ID. Separate entity_id_provider.
+    entity_board.py  EntityBoard: wraps MinoBoard, tracks entity membership (_entities,
+                     _mino_to_entity). Rollback-safe add() for multi-mino entities.
 render/
     __init__.py  Exports GridRenderer
     renderer.py  GridRenderer: grid texture, selection grid texture, mino SSBO, camera
@@ -64,10 +72,10 @@ The orchestrator reads viewport state from `self.viewport` (a `ViewportWindow` i
 
 ### Conflict Semantics
 
-Selected minos live on the `SelectionBoard` and may overlap board minos after a move. When this happens:
-- **Deselecting** a conflicted mino tries `board.add(mino)`. If it fails (overlap), the mino stays selected.
-- **Selecting** a board mino that overlaps any selected mino is rejected.
-- This means box-select's deselect-all phase may leave some minos selected (the conflicted ones), and new selections that overlap those stuck minos are silently rejected.
+Selected entities' minos live on the `SelectionBoard` and may overlap board minos after a move. When this happens:
+- **Deselecting** a conflicted entity tries `entity_board.add(entity)`. If it fails (any mino overlaps), the entire entity stays selected.
+- **Selecting** a board entity whose minos overlap any selected mino is rejected.
+- This means box-select's deselect-all phase may leave some entities selected (the conflicted ones), and new selections that overlap those stuck entities are silently rejected.
 
 ### Move Mode Variants
 
@@ -83,13 +91,14 @@ Selected minos live on the `SelectionBoard` and may overlap board minos after a 
 - IDs are capped at `MAX_MINOS`. `IdProvider.next_id()` raises `RuntimeError` if exceeded.
 - `IdProvider` maintains a free-list. `Mino.release()` returns the ID to the pool.
 - IDs directly index the SSBO -- no indirection table. This is the core design choice.
+- **Entity IDs** use a separate `IdProvider` instance (`entity_id_provider` in `engine/entity.py`). Entity IDs are a parallel namespace — they do not index the mino SSBO.
 
 ### Mino Fields
 - `_id`: unique uint from IdProvider
-- `shape`: Nx2 int32 array of local cell coordinates
+- `shape`: Nx2 int32 array of local cell coordinates (from species, or passed directly)
 - `transform`: Transform (x, y, orientation)
-- `hue`: random float in [0, 1), assigned at construction. Used for rendering color.
-- `species`: None (placeholder)
+- `hue`: float in [0, 1). Derived from species color when constructed with a Species; random when constructed with a raw shape.
+- `species`: Species object, or None for raw-shape minos (tests, future white-line cells)
 - `sated`: bool (True by default)
 - `placed`: bool (set by board on add/remove)
 
@@ -103,6 +112,20 @@ Selected minos live on the `SelectionBoard` and may overlap board minos after a 
 - Same grid structure as MinoBoard but no collision checking and no adjacency graph.
 - Minos can overlap on the selection board (they came from legal positions and transform identically).
 - `translate(dx, dy)` and `rotate(anchor_x, anchor_y, direction)` move all selected minos.
+
+### Entity
+- `Entity` wraps a list of `Mino` objects with a unique entity ID (from `entity_id_provider`).
+- Currently every entity has exactly one mino. Multi-mino entities arrive in later game spec steps.
+- `Entity.release()` returns the entity ID to the pool but does NOT release mino IDs (those are released separately).
+- Entity has no transform of its own — its minos hold their own transforms.
+
+### EntityBoard
+- Wraps a `MinoBoard` (accessible via `entity_board.mino_board`).
+- Tracks entity membership: `_entities: dict[int, Entity]` and `_mino_to_entity: dict[int, int]`.
+- `add(entity)` places all entity's minos on the MinoBoard. If any mino fails collision, all already-placed minos are rolled back.
+- `remove(entity_id)` removes all minos from the MinoBoard and clears mappings.
+- `entity_at(x, y)` and `entity_for_mino(mino_id)` provide lookup from grid cells or mino IDs to entities.
+- The orchestrator's `_selected_entities` dict holds Entity objects while their minos are in the SelectionBoard. Entities move between `entity_board._entities` and `_selected_entities` as they are selected/deselected.
 
 ### Mino Data (GPU Mirror)
 - `MinoBoard._mino_data`: flat `np.float32` array of size `MAX_MINOS`. Allocated once, never reallocated.
@@ -170,26 +193,23 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 | engine/ isolation | Zero graphics imports | Importable standalone, testable without GPU |
 | Viewport extraction | `viewport.py` owns panel + event routing | Each UI window is self-contained; scales to multiple windows |
 | Conflict semantics | Silent failure on deselect/select | Allows conflicted selections without crashing |
+| Entity wraps MinoBoard | EntityBoard delegates grid/collision to MinoBoard | MinoBoard unchanged; entity layer is additive |
+| Separate entity ID namespace | entity_id_provider is a separate IdProvider instance | Entity IDs don't conflict with mino IDs; each can be used as SSBO indices independently |
+| Mino dual-path constructor | `Mino(species)` or `Mino(shape_array)` | Species provides shape+hue; raw path preserves test compat and supports future special minos |
+| Species color as hue float | `Species.hue: float`, not CargoType | CargoType doesn't exist yet (Step 5); hue is what rendering needs directly |
 
 ## Future Plans
 
-### Species & Adjacency Demands
-- Each mino gets a `.species` (from a finite enum/list).
-- Each species defines adjacency demands: "requires N neighbors of species X, M of species Y, etc."
-- A mino is "sated" when all its adjacency demands are met by its current graph neighbors.
-- The engine will focus on dynamics driven by connected graphs of sated minos.
+See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-2 are complete. Upcoming steps:
 
-### ImGui Menus
-- Add new minos (select shape, click to place).
-- Reset board. Change board dimensions.
-- Settings panel. Mino inventory display (own window module following viewport.py pattern).
+- **Step 3**: Recipe & inventory — Recipe dataclass, PlayerState, inventory/recipe UI windows.
+- **Step 4**: Tick driver — two-phase update loop with speed/update_counter mechanics.
+- **Steps 5-8**: Cargo, belts, splitters, bridges, drills, pylons.
+- **Steps 9-10**: Assemblers, labs, research progress.
+- **Steps 11-13**: Research engine, challenge generation, recipe minting, defunct handling.
 
 ### TELOS: GPU Port
 The long-term vision is to port the core engine to GLSL compute shaders and VRAM data structures. Heavy operations -- rendering, collision/legality, transforms, adjacency, cellular automata rules -- should all happen on GPU for boards with thousands of minos.
-
-Possible extensions:
-- **Belt mechanics**: Factorio-style belts via cellular automata (purely local rules). Belts could occupy grid edges/corners rather than cells.
-- **Production analogy**: (recipes) <-> (adjacency demand networks), (machines) <-> (polyominos), (functioning supply chain) <-> (connected graph of sated minos).
 
 ## For Future Claudes
 
@@ -204,4 +224,9 @@ When working on this project:
 8. `_mino_data` is allocated once at `MAX_MINOS` size. Never reallocate. Modify in place.
 9. The renderer uses a single fullscreen-quad draw call. Don't add per-mino draw calls or instanced rendering.
 10. New UI windows should follow the `viewport.py` pattern: own their imgui panel, own their hovered/focused state, route events to the orchestrator with their own gating logic.
-11. Conflict semantics: deselection can fail (mino stays selected), selection can be rejected (mino stays on board). Both are silent. This is intentional.
+11. Conflict semantics: deselection can fail (entity stays selected), selection can be rejected (entity stays on board). Both are silent. This is intentional.
+12. The orchestrator operates on entities, not bare minos. All select/deselect/delete flows go through `_select_entity()`, `_deselect_entity()`, and `_selected_entities`. Don't bypass the entity layer.
+13. `EntityBoard` wraps `MinoBoard` — it does not replace it. The renderer and UI access `entity_board.mino_board` directly. Don't duplicate MinoBoard state in EntityBoard.
+14. Entity IDs and Mino IDs are separate namespaces with separate `IdProvider` instances. Don't mix them.
+15. The Mino constructor is dual-path: `Mino(species, transform)` or `Mino(raw_shape, transform)`. Species-based minos get shape and hue from the species. Raw-shape minos have `species=None` and random hue. Species hue values are stored directly as floats; when `CargoType` arrives (Step 5), derive hue from it.
+16. See `docs/GAME_SPEC.md` for the full game spec. Implementation follows its 13-step plan (Section 10).

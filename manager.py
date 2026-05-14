@@ -1,8 +1,8 @@
 import glfw
-import numpy as np
 from ui import UIBase
 from viewport import ViewportWindow
 from engine import MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard
+from engine.species import ALL_SPECIES
 from render import GridRenderer
 
 CLICK_DRAG_THRESHOLD_PX = 4
@@ -45,22 +45,9 @@ class Orchestrator:
         self._seed_demo()
 
     def _seed_demo(self):
-        """Place a few hardcoded entities for visual verification."""
-        # T-tetromino at (2, 2)
-        t_shape = np.array([[0, 0], [1, 0], [2, 0], [1, 1]], dtype=np.int32)
-        self.entity_board.add(Entity([Mino(t_shape, Transform(2, 2))]))
-
-        # L-tetromino at (5, 2)
-        l_shape = np.array([[0, 0], [0, 1], [0, 2], [1, 0]], dtype=np.int32)
-        self.entity_board.add(Entity([Mino(l_shape, Transform(5, 2))]))
-
-        # Domino adjacent to the T-piece
-        d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
-        self.entity_board.add(Entity([Mino(d_shape, Transform(4, 6))]))
-        i_shape = np.array([[0, 0], [1, 0],[2, 0], [3, 0]], dtype=np.int32)
-        for i in range(100):
-            for j in range(100):
-                self.entity_board.add(Entity([Mino(i_shape,Transform(10+4*i,10+j))]))
+        """Place one entity of each species for visual verification."""
+        for i, species in enumerate(ALL_SPECIES):
+            self.entity_board.add(Entity([Mino(species, Transform(2 + i * 5, 2))]))
 
 
     def _canvas_size(self) -> tuple[float, float]:

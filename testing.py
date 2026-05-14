@@ -6,6 +6,7 @@ Run: python testing.py
 from engine import Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard
 from engine.mino import id_provider
 from engine.entity import entity_id_provider
+from engine.species import ALL_SPECIES, SPECIES_BY_NAME
 import numpy as np
 
 
@@ -442,6 +443,64 @@ def test_entity_add_rollback():
     print("  PASS: test_entity_add_rollback")
 
 
+# ── Species tests ────────────────────────────────────────────────────
+
+def test_species_registry():
+    """Verify the 7 species are correctly defined."""
+    assert len(ALL_SPECIES) == 7, f"Expected 7 species, got {len(ALL_SPECIES)}"
+    names = {s.name for s in ALL_SPECIES}
+    assert names == {"I", "O", "T", "S", "Z", "L", "J"}, f"Missing species: {names}"
+    for s in ALL_SPECIES:
+        assert len(s.cells) == 4, f"{s.name} has {len(s.cells)} cells, expected 4"
+    ids = {s.id for s in ALL_SPECIES}
+    assert ids == set(range(7)), f"Species IDs not 0..6: {ids}"
+    for s in ALL_SPECIES:
+        assert 0.0 <= s.hue < 1.0, f"{s.name} hue out of range: {s.hue}"
+    print("  PASS: test_species_registry")
+
+
+def test_mino_from_species():
+    """Create one Mino of each species; verify shape and hue come from species."""
+    id_provider.reset()
+    for species in ALL_SPECIES:
+        m = Mino(species, Transform(0, 0))
+        assert m.species is species, f"Mino species should be {species.name}"
+        assert m.hue == species.hue, f"Hue mismatch for {species.name}"
+        expected_shape = np.array(species.cells, dtype=np.int32)
+        assert np.array_equal(m.shape, expected_shape), \
+            f"Shape mismatch for {species.name}"
+        assert m.shape.shape == (4, 2), f"Shape should be (4,2) for {species.name}"
+        m.release()
+    print("  PASS: test_mino_from_species")
+
+
+def test_mino_raw_shape_still_works():
+    """Raw shape construction still works (backward compat)."""
+    id_provider.reset()
+    d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
+    m = Mino(d_shape, Transform(3, 3))
+    assert m.species is None
+    assert np.array_equal(m.shape, d_shape)
+    assert 0.0 <= m.hue < 1.0
+    m.release()
+    print("  PASS: test_mino_raw_shape_still_works")
+
+
+def test_species_mino_on_board():
+    """Species-based Minos work correctly on MinoBoard."""
+    id_provider.reset()
+    board = MinoBoard(32, 32)
+    t_species = SPECIES_BY_NAME["T"]
+    m = Mino(t_species, Transform(5, 5))
+    assert board.add(m), "Species mino should be placeable"
+    assert m.placed
+    expected_cells = set(map(tuple, m.world_cells()))
+    for x, y in expected_cells:
+        assert int(board._grid[x, y]) == m._id, f"Cell ({x},{y}) should be occupied"
+    assert board._mino_data[m._id] == t_species.hue
+    print("  PASS: test_species_mino_on_board")
+
+
 # ── Runner ─────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -461,4 +520,10 @@ if __name__ == "__main__":
     test_entity_mino_mapping()
     test_entity_select_deselect_flow()
     test_entity_add_rollback()
+    print()
+    print("Running species tests...")
+    test_species_registry()
+    test_mino_from_species()
+    test_mino_raw_shape_still_works()
+    test_species_mino_on_board()
     print("\nAll tests passed!")

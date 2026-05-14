@@ -2,6 +2,7 @@ import random
 
 import numpy as np
 from .transform import Transform
+from .species import Species
 
 MAX_MINOS = 12000
 
@@ -41,14 +42,20 @@ class Mino:
 
     __slots__ = ('_id', 'shape', 'transform', 'species', 'sated', 'placed', 'hue')
 
-    def __init__(self, shape, transform: Transform | None = None):
+    def __init__(self, species_or_shape, transform: Transform | None = None):
         self._id: int = id_provider.next_id()
-        self.shape: np.ndarray = np.asarray(shape, dtype=np.int32).reshape(-1, 2)
         self.transform: Transform = transform or Transform()
-        self.species = None   # todo: Species
         self.sated: bool = True
         self.placed: bool = False
-        self.hue: float = random.random()
+
+        if isinstance(species_or_shape, Species):
+            self.species: Species | None = species_or_shape
+            self.shape: np.ndarray = species_or_shape.shape
+            self.hue: float = species_or_shape.hue
+        else:
+            self.species = None
+            self.shape = np.asarray(species_or_shape, dtype=np.int32).reshape(-1, 2)
+            self.hue = random.random()
 
     @property
     def id(self) -> int:
