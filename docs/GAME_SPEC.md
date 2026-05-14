@@ -467,6 +467,8 @@ Pylon produces electrons. Radius computation + gating for assemblers/drills/labs
 
 *Acceptance*: drill outside pylon radius doesn't tick; inside, it does. Pylon produces electrons that belts can move.
 
+*Note (from Step 6)*: Use the single-selection extra view pattern (same approach as port overlay) for pylon radius rendering: show the radius disk only when exactly one pylon is selected. Pass radius/centroid data as shader uniforms, same as port visualization. Extending these single-selection extra visuals (ports, pylon radius) to multiple selections is deferred to a future step.
+
 **Step 9 — Assemblers.**
 Assembler consumes adjacent cargo, completes recipe, deposits to inventory. Recipe assignment UI on selected assembler.
 

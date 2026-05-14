@@ -145,17 +145,18 @@ class UIBase:
             if imgui.button("Step Tick"):
                 self.orchestrator.step_tick()
 
-            # ── Debug: Spawn Cargo (Step 5) ──────────────────────
+            # ── Debug: Spawn Cargo (Step 5+) ─────────────────────
             selected = self.orchestrator._selected_entities
-            empty_belts = [e for e in selected.values()
-                           if e.entity_type == EntityType.BELT
-                           and e.cargo is None]
-            if empty_belts:
+            _logistics = {EntityType.BELT, EntityType.SPLITTER, EntityType.BRIDGE}
+            empty_logistics = [e for e in selected.values()
+                               if e.entity_type in _logistics
+                               and e.cargo is None]
+            if empty_logistics:
                 imgui.separator()
                 imgui.text("Spawn Cargo (debug)")
                 for ct in CargoType:
                     if imgui.button(f"{ct.name}##{ct.value}"):
-                        empty_belts[0].cargo = ct
+                        empty_logistics[0].cargo = ct
                         break
                     imgui.same_line()
                 imgui.new_line()

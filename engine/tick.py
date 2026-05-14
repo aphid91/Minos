@@ -108,6 +108,121 @@ def _compute_belt_intent(entity, entity_board):
     return None
 
 
+# ── Splitter behavior ────────────────────────────────────────────
+
+def _compute_splitter_intent(entity, entity_board):
+    """Compute a splitter's intent: pull when empty, round-robin push when full.
+
+    Does NOT fall through to the next output if the selected output is
+    blocked — round-robin discipline per spec Section 5.2.
+    """
+    extras = entity.extras
+    if extras is None:
+        return None
+
+    mino = entity.minos[0]
+    wx, wy = mino.transform.x, mino.transform.y
+    orientation = mino.transform.orientation
+
+    if entity.cargo is None:
+        # Pull from input (same as belt)
+        ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
+        source = entity_board.entity_at(ix, iy)
+        if source is not None and source.cargo is not None:
+            return PullCargoIntent(source_id=source.id, target_id=entity.id)
+    else:
+        # Round-robin output selection
+        output_index = entity.update_count % len(extras.output_offsets)
+        offset = extras.output_offsets[output_index]
+        ox, oy = _world_offset(offset, orientation, wx, wy)
+        target = entity_board.entity_at(ox, oy)
+        if target is not None and _can_accept_push(target):
+            return PushCargoIntent(source_id=entity.id, target_id=target.id)
+
+    return None
+
+
+# ── Bridge behavior ──────────────────────────────────────────────
+
+def _compute_bridge_intent(entity, entity_board):
+    """Compute a bridge's intent: identical to belt (pull/push).
+
+    The "teleport" is emergent: the bridge has one cargo slot and its I/O
+    offsets span the gap between its two mino components.
+    """
+    extras = entity.extras
+    if extras is None:
+        return None
+
+    mino = entity.minos[0]
+    wx, wy = mino.transform.x, mino.transform.y
+    orientation = mino.transform.orientation
+
+    if entity.cargo is None:
+        ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
+        source = entity_board.entity_at(ix, iy)
+        if source is not None and source.cargo is not None:
+            return PullCargoIntent(source_id=source.id, target_id=entity.id)
+    else:
+        ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+        target = entity_board.entity_at(ox, oy)
+        if target is not None and _can_accept_push(target):
+            return PushCargoIntent(source_id=entity.id, target_id=target.id)
+
+    return None
+
+
+# ── Conflict resolution ──────────────────────────────────────────
+
+def _resolve_conflicts(intents, entity_board):
+    """Group intents by contested resource and resolve conflicts.
+
+    Pull intents contest the source entity (multiple entities pulling
+    from the same source).  Push intents contest the target entity
+    (multiple entities pushing to the same target).
+
+    For each conflict group with N > 1 bidders, bidders are sorted by
+    entity ID (determinism) and the winner is picked via
+    contested_entity.update_count % N.
+
+    Returns a list of (entity, intent) tuples — winning intents only.
+    """
+    from collections import defaultdict
+
+    pull_groups = defaultdict(list)   # source_id -> [(entity, intent), ...]
+    push_groups = defaultdict(list)   # target_id -> [(entity, intent), ...]
+
+    for entity, intent in intents:
+        if isinstance(intent, PullCargoIntent):
+            pull_groups[intent.source_id].append((entity, intent))
+        elif isinstance(intent, PushCargoIntent):
+            push_groups[intent.target_id].append((entity, intent))
+
+    resolved = []
+
+    for source_id, bidders in pull_groups.items():
+        if len(bidders) == 1:
+            resolved.append(bidders[0])
+        else:
+            bidders.sort(key=lambda pair: pair[0].id)
+            source = entity_board._entities.get(source_id)
+            if source is not None:
+                winner_idx = source.update_count % len(bidders)
+                resolved.append(bidders[winner_idx])
+
+    for target_id, bidders in push_groups.items():
+        if len(bidders) == 1:
+            resolved.append(bidders[0])
+        else:
+            bidders.sort(key=lambda pair: pair[0].id)
+            target = entity_board._entities.get(target_id)
+            if target is not None:
+                winner_idx = target.update_count % len(bidders)
+                resolved.append(bidders[winner_idx])
+
+    return resolved
+
+
 # ── Tick driver ───────────────────────────────────────────────────
 
 def tick(entity_board: EntityBoard) -> int:
@@ -151,12 +266,9 @@ def tick(entity_board: EntityBoard) -> int:
         if intent is not None:
             intents.append((entity, intent))
 
-    # ── Phase 2: Apply ───────────────────────────────────────────
-    # TODO: Step 6+ — group intents by contested resource, resolve
-    # conflicts via target.update_count % bidder_count.  For Step 5
-    # (belt chains only), sequential application is correct because
-    # no two belts contest the same source or target in a chain.
-    for entity, intent in intents:
+    # ── Phase 2: Apply (with conflict resolution) ────────────────
+    resolved = _resolve_conflicts(intents, entity_board)
+    for entity, intent in resolved:
         _apply_intent(intent, entity, entity_board)
 
     # Post-apply: increment update_count for all entities that fired
@@ -173,6 +285,10 @@ def _compute_intent(entity, entity_board):
     """Dispatch to the entity type's behavior to compute an intent."""
     if entity.entity_type == EntityType.BELT:
         return _compute_belt_intent(entity, entity_board)
+    if entity.entity_type == EntityType.SPLITTER:
+        return _compute_splitter_intent(entity, entity_board)
+    if entity.entity_type == EntityType.BRIDGE:
+        return _compute_bridge_intent(entity, entity_board)
     return None
 
 

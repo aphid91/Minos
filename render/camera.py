@@ -176,7 +176,8 @@ class Camera:
         return (cell_x, cell_y)
 
     def render_grid(self, grid_texture, selection_grid_texture, mino_ssbo,
-                    selection_box=(0.0, 0.0, 0.0, 0.0)):
+                    selection_box=(0.0, 0.0, 0.0, 0.0),
+                    input_ports=None, output_ports=None):
         """Render the grid to the camera framebuffer with pan/zoom/aspect correction."""
         if self.program is None or self.vao is None:
             return
@@ -191,6 +192,32 @@ class Camera:
         tryset(self.program, 'canvas_size', (float(grid_texture.size[0]), float(grid_texture.size[1])))
         tryset(self.program, 'target_size', (float(self.target_dimensions[0]), float(self.target_dimensions[1])))
         tryset(self.program, 'selection_box', selection_box)
+        
+        # Port visualization uniforms
+        MAX_PORTS = 8
+        port_data = []
+
+        # Collect input ports as a tuple of components
+        for px, py in (input_ports or []):
+            if len(port_data) < MAX_PORTS:
+                port_data.append((float(px), float(py), 0.0))  # 0.0 = input
+
+        # Collect output ports as a tuple of components
+        for px, py in (output_ports or []):
+            if len(port_data) < MAX_PORTS:
+                port_data.append((float(px), float(py), 1.0))  # 1.0 = output
+
+        port_count = len(port_data)
+
+        # Pad the remaining elements with zero-tuples to match fixed shader array length
+        while len(port_data) < MAX_PORTS:
+            port_data.append((0.0, 0.0, 0.0))
+
+        # Assign the structured list of tuples to 'ports'
+        tryset(self.program, 'ports', port_data)
+        tryset(self.program, 'port_count', port_count)
+
+
 
         grid_texture.use(location=0)
         selection_grid_texture.use(location=1)

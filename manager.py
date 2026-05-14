@@ -4,7 +4,9 @@ from viewport import ViewportWindow
 from inventory_window import InventoryWindow
 from recipe_window import RecipeWindow
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
-                    PlayerState, create_starting_recipes, tick)
+                    PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
+                    create_starting_recipes, tick)
+from engine.tick import _world_offset
 from render import GridRenderer
 
 CLICK_DRAG_THRESHOLD_PX = 4
@@ -14,10 +16,10 @@ class Orchestrator:
     def __init__(self, window, ctx):
         self.window = window
         self.ctx = ctx
-        mino_board = MinoBoard(1024, 1024)
+        mino_board = MinoBoard(64, 64)
         self.entity_board = EntityBoard(mino_board)
         self.board = mino_board  # alias for renderer/UI access
-        self.selection = SelectionBoard(1024, 1024)
+        self.selection = SelectionBoard(64, 64)
 
         # Entity selection tracking: entity_id -> Entity
         # Holds Entity objects while their minos are in the SelectionBoard.
@@ -392,6 +394,48 @@ class Orchestrator:
             self.selection.translate(dx, dy)
             self.last_mouse_cell = current_cell
 
+    # ── Port visualization ──────────────────────────────────────
+
+    def _compute_port_cells(self):
+        """Compute I/O port world positions for single-entity selection.
+
+        Returns (input_ports, output_ports) where each is a list of (x, y).
+        Empty lists if not exactly one entity selected or entity has no ports.
+        """
+        if len(self._selected_entities) != 1:
+            return [], []
+
+        entity = next(iter(self._selected_entities.values()))
+        extras = entity.extras
+        if extras is None:
+            return [], []
+
+        mino = entity.minos[0]
+        wx, wy = mino.transform.x, mino.transform.y
+        orientation = mino.transform.orientation
+
+        input_ports = []
+        output_ports = []
+
+        if isinstance(extras, BeltExtras):
+            ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
+            input_ports.append((ix, iy))
+            ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+            output_ports.append((ox, oy))
+        elif isinstance(extras, SplitterExtras):
+            ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
+            input_ports.append((ix, iy))
+            for offset in extras.output_offsets:
+                ox, oy = _world_offset(offset, orientation, wx, wy)
+                output_ports.append((ox, oy))
+        elif isinstance(extras, BridgeExtras):
+            ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
+            input_ports.append((ix, iy))
+            ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+            output_ports.append((ox, oy))
+
+        return input_ports, output_ports
+
     # ── Tick control ─────────────────────────────────────────────
 
     def step_tick(self):
@@ -485,8 +529,13 @@ class Orchestrator:
             r = self.drag_rect
             selection_box = (float(r[0]), float(r[1]), float(r[2]), float(r[3]))
 
+        # Compute port cells for single-entity selection
+        input_ports, output_ports = self._compute_port_cells()
+
         # Render grid to offscreen framebuffer
-        self.renderer.render(selection_box=selection_box)
+        self.renderer.render(selection_box=selection_box,
+                             input_ports=input_ports,
+                             output_ports=output_ports)
 
         # Restore default framebuffer for ImGui
         self.ctx.screen.use()

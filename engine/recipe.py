@@ -38,6 +38,29 @@ class BeltExtras:
 
 
 @dataclass(frozen=True)
+class SplitterExtras:
+    """Splitter-specific recipe extras: one input, multiple outputs.
+
+    output_offsets is a tuple of (x, y) local coordinate pairs.
+    Round-robin selection uses update_count % len(output_offsets).
+    """
+    input_offset: tuple[int, int]
+    output_offsets: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
+class BridgeExtras:
+    """Bridge-specific recipe extras: input and output offsets.
+
+    Input is adjacent to the first mino's footprint; output is adjacent
+    to the second mino's footprint.  Both in local coordinates relative
+    to the entity's placement origin (minos[0]).
+    """
+    input_offset: tuple[int, int]
+    output_offset: tuple[int, int]
+
+
+@dataclass(frozen=True)
 class Recipe:
     """Blueprint for placing an Entity.
 
@@ -111,13 +134,22 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             # Bridge: two minos of the same species.
             # First mino at origin, second below a 1-cell gap.
             t1 = MinoTemplate(species, Transform(0, 0, 0))
-            max_y = max(c[1] for c in species.cells)
+            cells = species.cells
+            min_x = min(c[0] for c in cells)
+            min_y = min(c[1] for c in cells)
+            max_y = max(c[1] for c in cells)
             gap_offset = max_y + 2  # +1 for gap cell, +1 for next mino start
             t2 = MinoTemplate(species, Transform(0, gap_offset, 0))
             minos_t = (t1, t2)
             # Cost: 8 ore (2 footprints * 4 cells) + 2 electrons
             cost = {species.name: 8, "electron": 2}
             name = "Bridge"
+            # I/O: input below first mino, output above second mino
+            max_y_2 = gap_offset + max_y  # max y of second mino in local coords
+            extras = BridgeExtras(
+                input_offset=(min_x, min_y - 1),
+                output_offset=(min_x, max_y_2 + 1),
+            )
         else:
             minos_t = (MinoTemplate(species, Transform(0, 0, 0)),)
             # Cost: 4 ore (1 footprint * 4 cells) + 1 electron
@@ -133,6 +165,20 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             extras = BeltExtras(
                 input_offset=(min_x - 1, min_y),
                 output_offset=(max_x + 1, min_y),
+            )
+
+        # Splitter I/O: input left, two outputs top and bottom (T-shaped flow)
+        if etype == EntityType.SPLITTER:
+            cells = species.cells
+            min_x = min(c[0] for c in cells)
+            min_y = min(c[1] for c in cells)
+            max_y = max(c[1] for c in cells)
+            extras = SplitterExtras(
+                input_offset=(min_x - 1, min_y),
+                output_offsets=(
+                    (min_x, max_y + 1),   # top output
+                    (min_x, min_y - 1),   # bottom output
+                ),
             )
 
         recipes.append(Recipe(

@@ -4,7 +4,8 @@ Run: python testing.py
 """
 
 from engine import (Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard,
-                    EntityType, Recipe, MinoTemplate, BeltExtras, create_starting_recipes,
+                    EntityType, Recipe, MinoTemplate, BeltExtras, SplitterExtras,
+                    BridgeExtras, create_starting_recipes,
                     PlayerState, CargoType, CARGO_HUES, tick)
 from engine.mino import id_provider
 from engine.entity import entity_id_provider
@@ -884,7 +885,7 @@ def test_belt_starting_recipe_has_extras():
     assert belt_recipe.extras.input_offset != belt_recipe.extras.output_offset
     # Non-belt recipes should have no extras
     for r in recipes:
-        if r.entity_type != EntityType.BELT:
+        if r.entity_type not in [EntityType.BELT, EntityType.SPLITTER,EntityType.BRIDGE]:
             assert r.extras is None, f"{r.name} should have no extras"
     print("  PASS: test_belt_starting_recipe_has_extras")
 
@@ -1090,6 +1091,344 @@ def test_cargo_visual_sync():
     print("  PASS: test_cargo_visual_sync")
 
 
+# ── Splitter tests (Step 6) ────────────────────────────────────────
+
+def test_splitter_starting_recipe_has_extras():
+    """Starting splitter recipe has SplitterExtras with >= 2 output_offsets."""
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    splitter_recipe = [r for r in recipes if r.entity_type == EntityType.SPLITTER][0]
+    assert splitter_recipe.extras is not None
+    assert isinstance(splitter_recipe.extras, SplitterExtras)
+    assert len(splitter_recipe.extras.output_offsets) >= 2
+    assert splitter_recipe.extras.input_offset != splitter_recipe.extras.output_offsets[0]
+    print("  PASS: test_splitter_starting_recipe_has_extras")
+
+
+def _make_splitter_with_outputs(eb, recipes):
+    """Place a splitter with belts at its two output positions.
+
+    Returns (splitter, output_belt_0, output_belt_1).
+    The splitter and belts are all at orientation 0.
+    """
+    splitter_recipe = [r for r in recipes if r.entity_type == EntityType.SPLITTER][0]
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+
+    species_s = splitter_recipe.minos[0].species
+    species_b = belt_recipe.minos[0].species
+
+    # Place splitter at (10, 10)
+    sx, sy = 10, 10
+    m_s = Mino(species_s, Transform(sx, sy, 0))
+    splitter = Entity([m_s], recipe_id=splitter_recipe.id,
+                      entity_type=EntityType.SPLITTER,
+                      speed=1.0,  # speed 1.0 for testing (fires every tick)
+                      productivity=splitter_recipe.productivity,
+                      extras=splitter_recipe.extras)
+    assert eb.add(splitter), "Splitter placement failed"
+
+    # Compute world-coord output positions
+    from engine.tick import _world_offset
+    o0 = _world_offset(splitter_recipe.extras.output_offsets[0], 0, sx, sy)
+    o1 = _world_offset(splitter_recipe.extras.output_offsets[1], 0, sx, sy)
+
+    # Place single-cell belts at each output position
+    out0_mino = Mino(np.array([[0, 0]]), Transform(o0[0], o0[1], 0))
+    out0 = Entity([out0_mino], entity_type=EntityType.BELT, speed=1.0,
+                  extras=belt_recipe.extras)
+    assert eb.add(out0), f"Output belt 0 at {o0} placement failed"
+
+    out1_mino = Mino(np.array([[0, 0]]), Transform(o1[0], o1[1], 0))
+    out1 = Entity([out1_mino], entity_type=EntityType.BELT, speed=1.0,
+                  extras=belt_recipe.extras)
+    assert eb.add(out1), f"Output belt 1 at {o1} placement failed"
+
+    return splitter, out0, out1
+
+
+def test_splitter_round_robin():
+    """Splitter alternates between two outputs over successive fire cycles."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+
+    splitter, out0, out1 = _make_splitter_with_outputs(eb, recipes)
+
+    # First fire: give splitter cargo, tick. update_count=0 -> output index 0
+    splitter.cargo = CargoType.RED
+    tick(eb)
+
+    assert splitter.cargo is None, "Splitter should have pushed"
+    assert out0.cargo == CargoType.RED, "First push should go to output 0"
+    assert out1.cargo is None
+
+    # Clear output 0 for next round
+    out0.cargo = None
+
+    # Second fire: give splitter cargo, tick. update_count=1 -> output index 1
+    splitter.cargo = CargoType.BLUE
+    tick(eb)
+
+    assert splitter.cargo is None, "Splitter should have pushed again"
+    assert out0.cargo is None
+    assert out1.cargo == CargoType.BLUE, "Second push should go to output 1"
+
+    # Clear output 1
+    out1.cargo = None
+
+    # Third fire: update_count=2 -> output index 0 (wraps around)
+    splitter.cargo = CargoType.GREEN
+    tick(eb)
+
+    assert splitter.cargo is None
+    assert out0.cargo == CargoType.GREEN, "Third push should wrap to output 0"
+
+    print("  PASS: test_splitter_round_robin")
+
+
+def test_splitter_blocked_output_holds():
+    """Splitter does NOT fall through to next output if selected output is blocked."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+
+    splitter, out0, out1 = _make_splitter_with_outputs(eb, recipes)
+
+    # Block output 0: give it cargo already
+    out0.cargo = CargoType.BLUE
+
+    # Give splitter cargo, tick. update_count=0 -> tries output 0, blocked
+    splitter.cargo = CargoType.RED
+    tick(eb)
+
+    assert splitter.cargo == CargoType.RED, "Splitter should hold cargo (output 0 blocked)"
+    assert out1.cargo is None, "Output 1 should NOT receive cargo (no fallthrough)"
+
+    print("  PASS: test_splitter_blocked_output_holds")
+
+
+def test_splitter_pull():
+    """Empty splitter pulls from its input position."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+
+    splitter_recipe = [r for r in recipes if r.entity_type == EntityType.SPLITTER][0]
+    species_s = splitter_recipe.minos[0].species
+
+    # Place splitter at (10, 10)
+    sx, sy = 10, 10
+    m_s = Mino(species_s, Transform(sx, sy, 0))
+    splitter = Entity([m_s], recipe_id=splitter_recipe.id,
+                      entity_type=EntityType.SPLITTER,
+                      speed=1.0,
+                      productivity=splitter_recipe.productivity,
+                      extras=splitter_recipe.extras)
+    assert eb.add(splitter)
+
+    # Place a source entity at the splitter's input position
+    from engine.tick import _world_offset
+    ix, iy = _world_offset(splitter_recipe.extras.input_offset, 0, sx, sy)
+    source_mino = Mino(np.array([[0, 0]]), Transform(ix, iy, 0))
+    source = Entity([source_mino], entity_type=EntityType.DRILL, speed=0.0,
+                    cargo=CargoType.RED)
+    assert eb.add(source)
+
+    assert splitter.cargo is None
+    tick(eb)
+
+    assert splitter.cargo == CargoType.RED, "Splitter should have pulled from input"
+    assert source.cargo is None
+
+    print("  PASS: test_splitter_pull")
+
+
+# ── Bridge tests (Step 6) ────────────────────────────────────────
+
+def test_bridge_starting_recipe_has_extras():
+    """Starting bridge recipe has BridgeExtras and 2 minos."""
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    bridge_recipe = [r for r in recipes if r.entity_type == EntityType.BRIDGE][0]
+    assert bridge_recipe.extras is not None
+    assert isinstance(bridge_recipe.extras, BridgeExtras)
+    assert len(bridge_recipe.minos) == 2
+    assert bridge_recipe.extras.input_offset != bridge_recipe.extras.output_offset
+    print("  PASS: test_bridge_starting_recipe_has_extras")
+
+
+def test_bridge_teleport():
+    """Bridge moves cargo across the gap between its two minos."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+
+    bridge_recipe = [r for r in recipes if r.entity_type == EntityType.BRIDGE][0]
+
+    # Place bridge at (10, 10) — creates two minos separated by a gap
+    bx, by = 10, 10
+    minos = []
+    for mt in bridge_recipe.minos:
+        m = Mino(mt.species, Transform(
+            mt.local_transform.x + bx,
+            mt.local_transform.y + by,
+            mt.local_transform.orientation,
+        ))
+        minos.append(m)
+
+    bridge = Entity(minos, recipe_id=bridge_recipe.id,
+                    entity_type=EntityType.BRIDGE,
+                    speed=1.0,
+                    productivity=bridge_recipe.productivity,
+                    extras=bridge_recipe.extras)
+    assert eb.add(bridge), "Bridge placement failed"
+
+    # Place a source at the bridge's input position
+    from engine.tick import _world_offset
+    ix, iy = _world_offset(bridge_recipe.extras.input_offset, 0, bx, by)
+    source_mino = Mino(np.array([[0, 0]]), Transform(ix, iy, 0))
+    source = Entity([source_mino], entity_type=EntityType.DRILL, speed=0.0,
+                    cargo=CargoType.RED)
+    assert eb.add(source), f"Source at ({ix},{iy}) placement failed"
+
+    # Place a target at the bridge's output position
+    ox, oy = _world_offset(bridge_recipe.extras.output_offset, 0, bx, by)
+    target_mino = Mino(np.array([[0, 0]]), Transform(ox, oy, 0))
+    target = Entity([target_mino], entity_type=EntityType.BELT, speed=0.0,
+                    extras=None)
+    assert eb.add(target), f"Target at ({ox},{oy}) placement failed"
+
+    # Tick 1: bridge pulls from source
+    tick(eb)
+    assert bridge.cargo == CargoType.RED, "Bridge should have pulled cargo"
+    assert source.cargo is None
+
+    # Tick 2: bridge pushes to target (across the gap)
+    tick(eb)
+    assert bridge.cargo is None, "Bridge should have pushed cargo"
+    assert target.cargo == CargoType.RED, "Target should have received cargo (teleport)"
+
+    print("  PASS: test_bridge_teleport")
+
+
+# ── Conflict resolution tests (Step 6) ────────────────────────────
+
+def test_pull_conflict_resolution():
+    """Two entities pulling from the same source: contested resource picks winner."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+    species_b = belt_recipe.minos[0].species
+
+    # Place a source entity with cargo at (10, 10)
+    source_mino = Mino(np.array([[0, 0]]), Transform(10, 10, 0))
+    source = Entity([source_mino], entity_type=EntityType.DRILL, speed=0.0,
+                    cargo=CargoType.RED)
+    assert eb.add(source)
+
+    # Place two belts whose input offsets both point to (10, 10)
+    # Belt A at position such that its input = (10, 10)
+    # For belt extras input_offset = (min_x - 1, min_y),
+    # so belt at (10 - input_offset[0], 10 - input_offset[1]) would have input at (10, 10)
+    io = belt_recipe.extras.input_offset
+    ax = 10 - io[0]
+    ay = 10 - io[1]
+    m_a = Mino(species_b, Transform(ax, ay, 0))
+    belt_a = Entity([m_a], recipe_id=belt_recipe.id,
+                    entity_type=EntityType.BELT, speed=1.0,
+                    extras=belt_recipe.extras)
+    # This belt's footprint might overlap the source — use a different approach:
+    # Place source AWAY from belts, and put two belts' inputs on the source.
+    # Actually, let's use a simpler setup with single-cell minos.
+    eb2, _ = fresh_entity_env()
+
+    # Source at (5, 5)
+    src_m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    src = Entity([src_m], entity_type=EntityType.DRILL, speed=0.0,
+                 cargo=CargoType.RED)
+    assert eb2.add(src)
+
+    # Belt A at (6, 5) with input_offset=(-1, 0) -> input at (5, 5)
+    belt_extras = BeltExtras(input_offset=(-1, 0), output_offset=(1, 0))
+    m_a = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
+    a = Entity([m_a], entity_type=EntityType.BELT, speed=1.0, extras=belt_extras)
+    assert eb2.add(a)
+
+    # Belt B at (5, 6) with input_offset=(0, -1) -> input at (5, 5)
+    belt_extras_b = BeltExtras(input_offset=(0, -1), output_offset=(0, 1))
+    m_b = Mino(np.array([[0, 0]]), Transform(5, 6, 0))
+    b = Entity([m_b], entity_type=EntityType.BELT, speed=1.0, extras=belt_extras_b)
+    assert eb2.add(b)
+
+    # Both fire on tick 1, both try to pull from src
+    tick(eb2)
+
+    # Only one should get the cargo
+    got_cargo = (a.cargo is not None) + (b.cargo is not None)
+    assert got_cargo == 1, f"Exactly one belt should get cargo, got {got_cargo}"
+    assert src.cargo is None, "Source should have lost cargo"
+
+    print("  PASS: test_pull_conflict_resolution")
+
+
+def test_push_conflict_resolution():
+    """Two entities pushing to same target: contested resource picks winner."""
+    eb, _ = fresh_entity_env()
+
+    # Target at (5, 5) — empty belt
+    belt_extras_t = BeltExtras(input_offset=(-1, 0), output_offset=(1, 0))
+    t_m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    target = Entity([t_m], entity_type=EntityType.BELT, speed=0.0, extras=belt_extras_t)
+    assert eb.add(target)
+
+    # Belt A at (4, 5) with output_offset=(1, 0) -> output at (5, 5)
+    belt_extras_a = BeltExtras(input_offset=(-1, 0), output_offset=(1, 0))
+    m_a = Mino(np.array([[0, 0]]), Transform(4, 5, 0))
+    a = Entity([m_a], entity_type=EntityType.BELT, speed=1.0, extras=belt_extras_a,
+               cargo=CargoType.RED)
+    assert eb.add(a)
+
+    # Belt B at (5, 4) with output_offset=(0, 1) -> output at (5, 5)
+    belt_extras_b = BeltExtras(input_offset=(0, -1), output_offset=(0, 1))
+    m_b = Mino(np.array([[0, 0]]), Transform(5, 4, 0))
+    b = Entity([m_b], entity_type=EntityType.BELT, speed=1.0, extras=belt_extras_b,
+               cargo=CargoType.BLUE)
+    assert eb.add(b)
+
+    # Both fire on tick 1, both try to push to target
+    tick(eb)
+
+    # Only one should succeed
+    assert target.cargo is not None, "Target should have received cargo"
+    pushed = (a.cargo is None) + (b.cargo is None)
+    assert pushed == 1, f"Exactly one pusher should have succeeded, got {pushed}"
+
+    print("  PASS: test_push_conflict_resolution")
+
+
+def test_five_belt_chain_with_conflict_resolution():
+    """Existing 5-belt chain test still works with conflict resolution enabled."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+    recipes = create_starting_recipes()
+    belt_recipe = [r for r in recipes if r.entity_type == EntityType.BELT][0]
+
+    belts = _make_belt_chain(eb, belt_recipe, 5)
+    belts[0].cargo = CargoType.RED
+
+    # 16 ticks = 4 fire cycles, cargo traverses all 5 belts
+    for _ in range(16):
+        tick(eb)
+
+    assert belts[4].cargo == CargoType.RED, "Cargo should be on last belt"
+    for i in range(4):
+        assert belts[i].cargo is None, f"Belt {i} should be empty"
+
+    print("  PASS: test_five_belt_chain_with_conflict_resolution")
+
+
 # ── Runner ─────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -1145,4 +1484,19 @@ if __name__ == "__main__":
     test_belt_no_target()
     test_five_belt_chain()
     test_cargo_visual_sync()
+    print()
+    print("Running splitter tests (Step 6)...")
+    test_splitter_starting_recipe_has_extras()
+    test_splitter_round_robin()
+    test_splitter_blocked_output_holds()
+    test_splitter_pull()
+    print()
+    print("Running bridge tests (Step 6)...")
+    test_bridge_starting_recipe_has_extras()
+    test_bridge_teleport()
+    print()
+    print("Running conflict resolution tests (Step 6)...")
+    test_pull_conflict_resolution()
+    test_push_conflict_resolution()
+    test_five_belt_chain_with_conflict_resolution()
     print("\nAll tests passed!")

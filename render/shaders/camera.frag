@@ -7,6 +7,8 @@ uniform float zoom;           // 1.0 = default, >1 = zoomed in
 uniform vec2 canvas_size;     // grid texture dimensions in pixels
 uniform vec2 target_size;     // render target dimensions in pixels
 uniform vec4 selection_box;   // (x0, y0, x1, y1) in grid-cell coords; vec4(0) = inactive
+uniform int port_count;       // 0..8: number of active port indicators
+uniform vec3 ports[8];        // (x, y, type) per port; type: 0=input, 1=output
 
 // MINO_STRUCT
 struct Mino {
@@ -137,6 +139,24 @@ void main() {
 
         if (on_left || on_right || on_top || on_bottom) {
             fragColor = vec4(1.0, 1.0, 1.0, 1.0);
+        }
+    }
+
+    // ── Port overlay ──────────────────────────────────────────────
+    for (int i = 0; i < port_count; i++) {
+        if (cell.x == int(ports[i].x) && cell.y == int(ports[i].y)) {
+            vec3 port_color;
+            if (ports[i].z < 0.5) {
+                port_color = vec3(0.0, 0.8, 0.9);   // input: cyan/teal
+            } else {
+                port_color = vec3(1.0, 0.6, 0.0);   // output: orange/amber
+            }
+            // Diamond shape in cell center (visually distinct from cargo dot)
+            vec2 d = abs(cell_frac - 0.5);
+            if (d.x + d.y < 0.35) {
+                fragColor = vec4(port_color, 1.0);
+            }
+            break;
         }
     }
 }
