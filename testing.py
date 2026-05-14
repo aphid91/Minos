@@ -4,7 +4,8 @@ Run: python testing.py
 """
 
 from engine import (Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard,
-                    EntityType, Recipe, MinoTemplate, create_starting_recipes, PlayerState)
+                    EntityType, Recipe, MinoTemplate, create_starting_recipes, PlayerState,
+                    tick)
 from engine.mino import id_provider
 from engine.entity import entity_id_provider
 from engine.recipe import reset_recipe_ids
@@ -689,6 +690,148 @@ def test_delete_returns_to_inventory():
     print("  PASS: test_delete_returns_to_inventory")
 
 
+# ── Tick driver tests (Step 4) ────────────────────────────────────
+
+def test_tick_counter_increments():
+    """Each tick() call increments entity_board.tick_count."""
+    eb, _ = fresh_entity_env()
+    assert eb.tick_count == 0
+    tick(eb)
+    assert eb.tick_count == 1
+    tick(eb)
+    assert eb.tick_count == 2
+    print("  PASS: test_tick_counter_increments")
+
+
+def test_tick_speed_accumulation():
+    """Entity with speed 0.25 fires every 4th tick."""
+    eb, _ = fresh_entity_env()
+    d_shape = np.array([[0, 0], [1, 0]], dtype=np.int32)
+    mino = Mino(d_shape, Transform(3, 3))
+    entity = Entity([mino], entity_type=EntityType.BELT, speed=0.25)
+    eb.add(entity)
+
+    # Ticks 1-3: counter accumulates but doesn't fire
+    for i in range(3):
+        tick(eb)
+        assert entity.update_count == 0, f"Should not have fired on tick {i+1}"
+        assert abs(entity.update_counter - 0.25 * (i + 1)) < 1e-9
+
+    # Tick 4: counter reaches 1.0, entity fires
+    tick(eb)
+    assert entity.update_count == 1, "Should have fired on tick 4"
+    assert abs(entity.update_counter - 0.0) < 1e-9
+    print("  PASS: test_tick_speed_accumulation")
+
+
+def test_tick_speed_one():
+    """Entity with speed 1.0 fires every tick."""
+    eb, _ = fresh_entity_env()
+    d_shape = np.array([[0, 0]], dtype=np.int32)
+    mino = Mino(d_shape, Transform(0, 0))
+    entity = Entity([mino], entity_type=EntityType.BELT, speed=1.0)
+    eb.add(entity)
+
+    for i in range(5):
+        tick(eb)
+        assert entity.update_count == i + 1, \
+            f"Should have fired on every tick, failed at {i+1}"
+    print("  PASS: test_tick_speed_one")
+
+
+def test_tick_excess_speed_discarded():
+    """Entity with speed > 1.0 still fires at most once per tick; excess discarded."""
+    eb, _ = fresh_entity_env()
+    d_shape = np.array([[0, 0]], dtype=np.int32)
+    mino = Mino(d_shape, Transform(0, 0))
+    entity = Entity([mino], entity_type=EntityType.BELT, speed=1.5)
+    eb.add(entity)
+
+    tick(eb)
+    assert entity.update_count == 1
+    assert entity.update_counter < 1.0, "Excess should be discarded"
+    # After subtracting 1.0 from 1.5 we get 0.5, which is < 1.0 so kept
+    assert abs(entity.update_counter - 0.5) < 1e-9
+
+    tick(eb)
+    # 0.5 + 1.5 = 2.0 -> subtract 1.0 = 1.0 -> clamp to 0.0
+    assert entity.update_count == 2
+    assert abs(entity.update_counter - 0.0) < 1e-9
+    print("  PASS: test_tick_excess_speed_discarded")
+
+
+def test_tick_defunct_entity_fires_but_no_intent():
+    """Defunct entities still accumulate and fire (update_count increments)."""
+    eb, _ = fresh_entity_env()
+    d_shape = np.array([[0, 0]], dtype=np.int32)
+    mino = Mino(d_shape, Transform(0, 0))
+    entity = Entity([mino], entity_type=EntityType.BELT, speed=1.0, defunct=True)
+    eb.add(entity)
+
+    tick(eb)
+    assert entity.update_count == 1
+    print("  PASS: test_tick_defunct_entity_fires_but_no_intent")
+
+
+def test_tick_zero_speed_never_fires():
+    """Entity with speed 0.0 (default for test entities) never fires."""
+    eb, _ = fresh_entity_env()
+    d_shape = np.array([[0, 0]], dtype=np.int32)
+    mino = Mino(d_shape, Transform(0, 0))
+    entity = Entity([mino])  # default speed=0.0, entity_type=None
+    eb.add(entity)
+
+    for _ in range(10):
+        tick(eb)
+    assert entity.update_count == 0
+    assert entity.update_counter == 0.0
+    print("  PASS: test_tick_zero_speed_never_fires")
+
+
+def test_tick_deterministic_order():
+    """Entities are processed in ascending ID order."""
+    eb, _ = fresh_entity_env()
+    d_shape = np.array([[0, 0]], dtype=np.int32)
+
+    e1 = Entity([Mino(d_shape, Transform(0, 0))],
+                entity_type=EntityType.BELT, speed=1.0)
+    e2 = Entity([Mino(d_shape, Transform(5, 0))],
+                entity_type=EntityType.BELT, speed=1.0)
+    e3 = Entity([Mino(d_shape, Transform(10, 0))],
+                entity_type=EntityType.BELT, speed=1.0)
+    eb.add(e1)
+    eb.add(e2)
+    eb.add(e3)
+
+    assert e1.id < e2.id < e3.id, "IDs should be ascending"
+
+    tick(eb)
+    assert e1.update_count == 1
+    assert e2.update_count == 1
+    assert e3.update_count == 1
+    print("  PASS: test_tick_deterministic_order")
+
+
+def test_tick_multiple_speeds():
+    """Mixed-speed entities fire at correct cadences over multiple ticks."""
+    eb, _ = fresh_entity_env()
+    d_shape = np.array([[0, 0]], dtype=np.int32)
+
+    slow = Entity([Mino(d_shape, Transform(0, 0))],
+                  entity_type=EntityType.DRILL, speed=0.25)
+    fast = Entity([Mino(d_shape, Transform(5, 0))],
+                  entity_type=EntityType.BELT, speed=1.0)
+    eb.add(slow)
+    eb.add(fast)
+
+    for _ in range(8):
+        tick(eb)
+
+    assert fast.update_count == 8, "speed=1.0 should fire every tick"
+    assert slow.update_count == 2, "speed=0.25 should fire every 4th tick"
+    print("  PASS: test_tick_multiple_speeds")
+
+
 # ── Runner ─────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -722,4 +865,14 @@ if __name__ == "__main__":
     test_entity_recipe_id_backward_compat()
     test_place_entity_on_board()
     test_delete_returns_to_inventory()
+    print()
+    print("Running tick driver tests...")
+    test_tick_counter_increments()
+    test_tick_speed_accumulation()
+    test_tick_speed_one()
+    test_tick_excess_speed_discarded()
+    test_tick_defunct_entity_fires_but_no_intent()
+    test_tick_zero_speed_never_fires()
+    test_tick_deterministic_order()
+    test_tick_multiple_speeds()
     print("\nAll tests passed!")

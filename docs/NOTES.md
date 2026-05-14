@@ -6,14 +6,15 @@ Minos is a Python prototype for an engine that renders and manipulates polyomino
 
 ## Current State
 
-**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, PlayerState classes in `engine/`.
+**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, PlayerState classes in `engine/`. `tick()` function in `engine/tick.py`.
 **Species**: Every Mino has a species (one of 7 tetrominos: I, O, T, S, Z, L, J). Species determines the Mino's shape and color (hue). The Mino constructor accepts either a `Species` object (shape and hue derived from it) or a raw shape array (species=None, random hue — used in tests and for future special minos like research board white-line cells). The 7 species are defined as frozen dataclasses in `engine/species.py` with lookup dicts `SPECIES_BY_NAME` and `SPECIES_BY_ID`.
-**Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering. Each Entity has an optional `recipe_id` linking it to the Recipe it was placed from.
+**Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering. Each Entity has an optional `recipe_id` linking it to the Recipe it was placed from. Entities also carry tick-related fields: `speed`, `productivity`, `entity_type`, `update_counter`, `update_count`, and `defunct`. When placed from a recipe, these are populated from the Recipe's values.
+**Tick driver**: `engine/tick.py` exports `tick(entity_board) -> int` — a two-phase simulation step. Phase 1 iterates entities in ascending ID order: increments `update_counter` by `speed`, fires when counter reaches 1.0 (excess discarded), skips intent computation for defunct entities. Phase 2 applies collected intents (no behaviors exist yet — Step 4 scaffolding). After both phases, `update_count` is incremented for all fired entities and `entity_board.tick_count` advances. The Board Info panel displays the current tick count and a "Step Tick" button for manual advancement.
 **Recipe & inventory**: A `Recipe` (frozen dataclass) is the blueprint for placing an Entity: mino configuration (list of `MinoTemplate`), entity type, tier, speed, productivity. `PlayerState` holds the recipe registry and inventory (recipe_id -> count). 7 starting recipes are created at game start via `create_starting_recipes()`, one per `EntityType`, each with a random tetromino species. The player starts with 5 copies of each recipe.
 **Placement mode**: Click an inventory item to enter placement mode. A ghost entity follows the cursor (rendered via SelectionBoard with white/red conflict tinting). Left-click places (inventory decrements). Right-click or Escape cancels. R/Shift-R rotates the ghost.
 **Selection**: Click to select/deselect entities. Left-drag on empty space for box-select. Left-drag on a selected mino for drag-to-move. Right-click to toggle persistent move mode. R/Shift-R to rotate selection around cursor. X to delete selection (returns recipe-based entities to inventory). Conflict-aware: entities that can't be placed back (overlapping board content) remain selected; selecting an entity that overlaps existing selection is rejected.
 **Rendering**: GPU rendering via moderngl. The grid is uploaded as a uint32 texture, per-mino data lives in an SSBO, and a single fullscreen-quad fragment shader does cell lookup + HSV coloring in one pass. Selection overlay renders with tint (white=legal, red=conflict). Drag box rendered as a white 1-pixel frame via `selection_box` uniform. Camera provides pan (WASD) and scroll-wheel zoom (cursor-centered). Entities are invisible to the GPU — rendering is purely mino-level.
-**Window**: glfw + imgui_bundle with docking. Viewport panel, Board Info panel, Inventory panel, and Recipes panel.
+**Window**: glfw + imgui_bundle with docking. Viewport panel, Board Info panel (with tick counter and Step Tick button), Inventory panel, and Recipes panel.
 
 
 ## Architecture
@@ -36,10 +37,13 @@ engine/
     board.py     MinoBoard: grid + mino dict + adjacency graph + _mino_data + dirty flags
     selection_board.py  SelectionBoard: floating minos, no collision, no adjacency
     entity_type.py  EntityType IntEnum: BELT, SPLITTER, BRIDGE, ASSEMBLER, DRILL, LAB, PYLON
-    entity.py    Entity: wraps a list of Minos with entity ID + optional recipe_id.
+    entity.py    Entity: wraps a list of Minos with entity ID + recipe_id + tick fields
+                 (speed, productivity, entity_type, update_counter, update_count, defunct).
                  Separate entity_id_provider.
     entity_board.py  EntityBoard: wraps MinoBoard, tracks entity membership (_entities,
-                     _mino_to_entity). Rollback-safe add() for multi-mino entities.
+                     _mino_to_entity), tick_count. Rollback-safe add() for multi-mino entities.
+    tick.py      tick(entity_board) -> int: two-phase tick driver. Speed accumulation,
+                 update_counter mechanics, intent scaffolding. No behaviors yet.
     recipe.py    Recipe (frozen dataclass): entity blueprint (minos, type, tier, speed,
                  productivity, cost). MinoTemplate NamedTuple (species + local_transform).
                  create_starting_recipes() builds the 7 tier-0 recipes.
@@ -133,6 +137,12 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 ### Entity
 - `Entity` wraps a list of `Mino` objects with a unique entity ID (from `entity_id_provider`).
 - `recipe_id: int | None` — links to the Recipe this entity was placed from. `None` for legacy/test entities.
+- `entity_type: EntityType | None` — the entity's type (belt, drill, etc.). `None` for legacy/test entities.
+- `speed: float` — how fast the entity ticks (default 0.0 = never fires). Copied from recipe at placement.
+- `productivity: float` — type-dependent stat (default 1.0). Copied from recipe at placement.
+- `update_counter: float` — accumulates `speed` each tick; fires when >= 1.0. Always starts at 0.
+- `update_count: int` — monotonic count of completed updates (for deterministic tiebreaks). Always starts at 0.
+- `defunct: bool` — if True, entity fires (counter consumed) but skips intent computation.
 - Currently every entity has exactly one mino (except bridge recipes which have two). Multi-mino entities arrive in later game spec steps.
 - `Entity.release()` returns the entity ID to the pool but does NOT release mino IDs (those are released separately).
 - Entity has no transform of its own — its minos hold their own transforms.
@@ -140,6 +150,7 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 ### EntityBoard
 - Wraps a `MinoBoard` (accessible via `entity_board.mino_board`).
 - Tracks entity membership: `_entities: dict[int, Entity]` and `_mino_to_entity: dict[int, int]`.
+- `tick_count: int` — global tick counter, incremented by `tick()` after each complete pass.
 - `add(entity)` places all entity's minos on the MinoBoard. If any mino fails collision, all already-placed minos are rolled back.
 - `remove(entity_id)` removes all minos from the MinoBoard and clears mappings.
 - `entity_at(x, y)` and `entity_for_mino(mino_id)` provide lookup from grid cells or mino IDs to entities.
@@ -220,13 +231,17 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 | Ghost via SelectionBoard | Placement ghost reuses existing selection overlay | Zero shader changes; white/red conflict tinting works automatically |
 | Delete returns to inventory | X key checks `recipe_id`, calls `add_to_inventory()` | Natural UX; entities are not permanently destroyed |
 | Cost dict uses placeholder keys | `dict` with string keys until CargoType (Step 5) | `cost` is never checked in Step 3; field shape matches spec |
+| Entity speed default 0.0 | Test/legacy entities never fire | Safe default; active entities get speed from recipe at placement |
+| tick() is a free function | `engine/tick.py` exports `tick(entity_board)` | Tick driver is simulation logic, not spatial bookkeeping; keeps EntityBoard focused |
+| tick_count on EntityBoard | Single integer, incremented by tick() | Simplest place for global tick state; avoids a separate TickState object |
+| Tick UI in Board Info panel | Step Tick button + tick counter in existing panel | Avoids a new window class for a single button |
 
 ## Future Plans
 
-See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-3 are complete. Upcoming steps:
+See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-4 are complete. Upcoming steps:
 
-- **Step 4**: Tick driver — two-phase update loop with speed/update_counter mechanics.
-- **Steps 5-8**: Cargo, belts, splitters, bridges, drills, pylons.
+- **Step 5**: Cargo + belts — CargoType enum, belt behavior, push-acceptor rule.
+- **Steps 6-8**: Splitters, bridges, drills, pylons, ore patches, pylon power gating.
 - **Steps 9-10**: Assemblers, labs, research progress.
 - **Steps 11-13**: Research engine, challenge generation, recipe minting, defunct handling.
 
@@ -257,3 +272,7 @@ When working on this project:
 19. Placement mode is a third orchestrator mode (`"place"`) alongside `"select"` and `"move"`. The ghost entity's minos live on the `SelectionBoard`. Don't create a separate rendering path for ghosts.
 20. When deleting entities, check `entity.recipe_id` — if non-None, return to inventory via `player_state.add_to_inventory()`. This preserves the player's resources.
 21. `inventory_window.py` and `recipe_window.py` follow the `viewport.py` pattern. They are drawn by `ui.py`'s `frame()` method and wired via `UIBase.bind()`.
+22. The tick driver (`engine/tick.py`) is a free function `tick(entity_board)`, not a method on EntityBoard. It iterates entities in ascending ID order for determinism. `_compute_intent()` and `_apply_intent()` are the dispatch points for future behaviors (Step 5+).
+23. Entity's `update_counter` accumulates `speed` each tick, fires when >= 1.0, then subtracts 1.0 (excess clamped to 0). `update_count` increments for every fired entity, even defunct ones. This counter is used for deterministic tiebreaking (`update_count % option_count`).
+24. Entities created without a recipe (tests, legacy) have `speed=0.0` and `entity_type=None`. They never fire during tick simulation. Always pass `entity_type`, `speed`, and `productivity` when creating entities from recipes.
+25. Selected entities (in SelectionBoard) are not in `entity_board._entities`, so they are automatically excluded from tick processing. No special handling needed.

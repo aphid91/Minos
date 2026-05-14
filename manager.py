@@ -4,7 +4,7 @@ from viewport import ViewportWindow
 from inventory_window import InventoryWindow
 from recipe_window import RecipeWindow
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
-                    PlayerState, create_starting_recipes)
+                    PlayerState, create_starting_recipes, tick)
 from render import GridRenderer
 
 CLICK_DRAG_THRESHOLD_PX = 4
@@ -331,7 +331,10 @@ class Orchestrator:
             ))
             minos.append(m)
 
-        ghost = Entity(minos, recipe_id=recipe.id)
+        ghost = Entity(minos, recipe_id=recipe.id,
+                       entity_type=recipe.entity_type,
+                       speed=recipe.speed,
+                       productivity=recipe.productivity)
 
         # Place ghost minos on selection board for rendering
         for mino in ghost.minos:
@@ -387,6 +390,12 @@ class Orchestrator:
         if dx != 0 or dy != 0:
             self.selection.translate(dx, dy)
             self.last_mouse_cell = current_cell
+
+    # ── Tick control ─────────────────────────────────────────────
+
+    def step_tick(self):
+        """Advance the simulation by one tick."""
+        tick(self.entity_board)
 
     # ── Per-frame update ──────────────────────────────────────────
 

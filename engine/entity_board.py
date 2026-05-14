@@ -13,6 +13,7 @@ class EntityBoard:
         self.mino_board: MinoBoard = mino_board
         self._entities: dict[int, Entity] = {}
         self._mino_to_entity: dict[int, int] = {}
+        self.tick_count: int = 0
 
     # ── Forwarding properties ─────────────────────────────────────
 

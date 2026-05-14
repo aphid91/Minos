@@ -133,6 +133,14 @@ class UIBase:
                            f"{len(neighbs)} neighbors")
         else:
             imgui.text("No board loaded.")
+        # ── Tick controls (Step 4) ──────────────────────────────
+        if self.orchestrator:
+            imgui.separator()
+            eb = self.orchestrator.entity_board
+            imgui.text(f"Tick: {eb.tick_count}")
+            imgui.text(f"Entities: {len(eb._entities)}")
+            if imgui.button("Step Tick"):
+                self.orchestrator.step_tick()
         imgui.end()
 
         # ── Inventory panel ──────────────────────────────────────
