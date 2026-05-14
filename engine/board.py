@@ -24,6 +24,12 @@ class MinoBoard:
         self._mino_data_dirty: bool = True
         self._grid_dirty: bool = True
 
+        # Ore overlay — sparse dict mapping (x, y) -> CargoType
+        self._ore: dict[tuple[int, int], object] = {}
+        # Ore texture — uint8 per cell: 0 = no ore, CargoType.value + 1 = ore present
+        self._ore_grid: np.ndarray = np.zeros((width, height), dtype=np.uint8)
+        self._ore_dirty: bool = True
+
     # ── Public API ────────────────────────────────────────────────
 
     def add(self, mino: Mino) -> bool:
@@ -157,6 +163,27 @@ class MinoBoard:
         self._graph[mino_id] = neighbors
         for nid in neighbors:
             self._graph[nid].add(mino_id)
+
+    # ── Ore layer ──────────────────────────────────────────────────
+
+    def set_ore(self, x: int, y: int, ore_type) -> None:
+        """Place an ore cell. ore_type is a CargoType (not ELECTRON)."""
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            return
+        self._ore[(x, y)] = ore_type
+        self._ore_grid[x, y] = int(ore_type) + 1  # +1 so 0 means "no ore"
+        self._ore_dirty = True
+
+    def remove_ore(self, x: int, y: int) -> None:
+        """Remove ore from a cell."""
+        self._ore.pop((x, y), None)
+        if 0 <= x < self.width and 0 <= y < self.height:
+            self._ore_grid[x, y] = 0
+            self._ore_dirty = True
+
+    def ore_at(self, x: int, y: int):
+        """Return the CargoType of ore at (x, y), or None."""
+        return self._ore.get((x, y))
 
     def __repr__(self) -> str:
         return f"MinoBoard({self.width}x{self.height}, {len(self._minos)} minos)"

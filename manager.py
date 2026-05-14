@@ -5,8 +5,8 @@ from inventory_window import InventoryWindow
 from recipe_window import RecipeWindow
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
                     PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
-                    create_starting_recipes, tick)
-from engine.tick import _world_offset
+                    EntityType, create_starting_recipes, tick)
+from engine.tick import _world_offset, PYLON_BASE_RADIUS
 from render import GridRenderer
 
 CLICK_DRAG_THRESHOLD_PX = 4
@@ -37,6 +37,9 @@ class Orchestrator:
         # Placement mode state
         self._place_recipe_id: int | None = None
         self._place_entity: Entity | None = None
+
+        # Ore placement debug state
+        self._ore_place_type = None  # CargoType | None — active ore brush
 
         # Player state: recipes + inventory
         self.player_state = PlayerState()
@@ -232,8 +235,11 @@ class Orchestrator:
             if entity_id is not None:
                 self._select_entity(entity_id)
         else:
-            # Clicked empty space: deselect all
-            self._deselect_all()
+            # Empty space: place ore if in ore-placement mode, else deselect
+            if self._ore_place_type is not None:
+                self.board.set_ore(cx, cy, self._ore_place_type)
+            else:
+                self._deselect_all()
 
     def _handle_drag_release(self):
         # Try to place all currently-selected entities back
@@ -436,6 +442,35 @@ class Orchestrator:
 
         return input_ports, output_ports
 
+    # ── Pylon radius overlay ───────────────────────────────────
+
+    def _compute_pylon_overlay(self):
+        """Compute pylon radius overlay for single-pylon selection.
+
+        Returns (centroid_x, centroid_y, radius) or None.
+        """
+        if len(self._selected_entities) != 1:
+            return None
+
+        entity = next(iter(self._selected_entities.values()))
+        if entity.entity_type != EntityType.PYLON:
+            return None
+
+        cx, cy = 0.0, 0.0
+        count = 0
+        for mino in entity.minos:
+            for x, y in mino.world_cells():
+                cx += x + 0.5
+                cy += y + 0.5
+                count += 1
+        if count == 0:
+            return None
+        cx /= count
+        cy /= count
+
+        radius = entity.productivity * PYLON_BASE_RADIUS
+        return (cx, cy, radius)
+
     # ── Tick control ─────────────────────────────────────────────
 
     def step_tick(self):
@@ -532,10 +567,14 @@ class Orchestrator:
         # Compute port cells for single-entity selection
         input_ports, output_ports = self._compute_port_cells()
 
+        # Compute pylon radius overlay for single-pylon selection
+        pylon_overlay = self._compute_pylon_overlay()
+
         # Render grid to offscreen framebuffer
         self.renderer.render(selection_box=selection_box,
                              input_ports=input_ports,
-                             output_ports=output_ports)
+                             output_ports=output_ports,
+                             pylon_overlay=pylon_overlay)
 
         # Restore default framebuffer for ImGui
         self.ctx.screen.use()

@@ -160,6 +160,26 @@ class UIBase:
                         break
                     imgui.same_line()
                 imgui.new_line()
+
+            # ── Debug: Place Ore (Step 7) ─────────────────────────
+            imgui.separator()
+            imgui.text("Place Ore (debug)")
+            orch = self.orchestrator
+            current_ore = orch._ore_place_type
+            for ct in CargoType:
+                if ct == CargoType.ELECTRON:
+                    continue
+                is_active = (current_ore == ct)
+                label = f"{'[' if is_active else ''}{ct.name}{']' if is_active else ''}##{ct.value}_ore"
+                if imgui.button(label):
+                    orch._ore_place_type = None if is_active else ct
+                    break
+                imgui.same_line()
+            imgui.new_line()
+            if current_ore is not None:
+                imgui.text(f"Click grid to place {current_ore.name} ore")
+                if imgui.button("Cancel Ore##cancel_ore"):
+                    orch._ore_place_type = None
         imgui.end()
 
         # ── Inventory panel ──────────────────────────────────────

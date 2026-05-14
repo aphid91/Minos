@@ -1429,6 +1429,267 @@ def test_five_belt_chain_with_conflict_resolution():
     print("  PASS: test_five_belt_chain_with_conflict_resolution")
 
 
+# ── Drill + ore tests (Step 7) ────────────────────────────────────
+
+def test_ore_layer():
+    """MinoBoard ore layer stores and retrieves ore types."""
+    id_provider.reset()
+    board = MinoBoard(16, 16)
+    board.set_ore(3, 3, CargoType.RED)
+    assert board.ore_at(3, 3) == CargoType.RED
+    assert board.ore_at(4, 4) is None
+    assert board._ore_grid[3, 3] == CargoType.RED + 1
+    board.remove_ore(3, 3)
+    assert board.ore_at(3, 3) is None
+    assert board._ore_grid[3, 3] == 0
+    print("  PASS: test_ore_layer")
+
+
+def test_drill_produces_from_ore():
+    """Drill with empty cargo on ore produces cargo of that ore type."""
+    eb, _ = fresh_entity_env()
+    eb.mino_board.set_ore(5, 5, CargoType.RED)
+
+    # Place a pylon nearby to power the drill (radius 3.0, at (5, 7))
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 7, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    # Place a drill at (5, 5) — within pylon radius
+    m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    drill = Entity([m], entity_type=EntityType.DRILL, speed=1.0)
+    assert eb.add(drill)
+
+    assert drill.cargo is None
+    tick(eb)
+    assert drill.cargo == CargoType.RED, "Drill should produce ore"
+    print("  PASS: test_drill_produces_from_ore")
+
+
+def test_drill_no_ore_no_produce():
+    """Drill not on ore produces nothing even when powered."""
+    eb, _ = fresh_entity_env()
+
+    # Pylon at (5, 7) powers the area
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 7, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    drill = Entity([m], entity_type=EntityType.DRILL, speed=1.0)
+    assert eb.add(drill)
+
+    tick(eb)
+    assert drill.cargo is None, "Drill should not produce without ore"
+    print("  PASS: test_drill_no_ore_no_produce")
+
+
+def test_drill_holds_when_full():
+    """Drill with cargo does nothing (waits for belt to pull)."""
+    eb, _ = fresh_entity_env()
+    eb.mino_board.set_ore(5, 5, CargoType.BLUE)
+
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 7, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    drill = Entity([m], entity_type=EntityType.DRILL, speed=1.0,
+                   cargo=CargoType.BLUE)
+    assert eb.add(drill)
+
+    tick(eb)
+    assert drill.cargo == CargoType.BLUE, "Drill should hold cargo"
+    print("  PASS: test_drill_holds_when_full")
+
+
+def test_drill_multi_ore_colors():
+    """Drill on cells with multiple ore colors cycles through them."""
+    eb, _ = fresh_entity_env()
+    # Two ore colors under a 2-cell drill footprint
+    eb.mino_board.set_ore(5, 5, CargoType.RED)
+    eb.mino_board.set_ore(6, 5, CargoType.BLUE)
+
+    # Pylon nearby
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 7, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    m = Mino(np.array([[0, 0], [1, 0]]), Transform(5, 5, 0))
+    drill = Entity([m], entity_type=EntityType.DRILL, speed=1.0)
+    assert eb.add(drill)
+
+    # First fire: update_count=0. sorted = [RED(0), BLUE(5)]. index 0 -> RED
+    tick(eb)
+    assert drill.cargo == CargoType.RED, "First extraction should be RED (sorted first)"
+    # Clear cargo for next cycle
+    drill.cargo = None
+
+    # Second fire: update_count=1. index 1 -> BLUE
+    tick(eb)
+    assert drill.cargo == CargoType.BLUE, "Second extraction should be BLUE"
+    print("  PASS: test_drill_multi_ore_colors")
+
+
+def test_belt_pulls_from_drill():
+    """Belt adjacent to drill pulls cargo from drill."""
+    eb, _ = fresh_entity_env()
+    eb.mino_board.set_ore(5, 5, CargoType.GREEN)
+
+    # Pylon nearby
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 7, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    # Drill at (5, 5)
+    m_drill = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    drill = Entity([m_drill], entity_type=EntityType.DRILL, speed=1.0)
+    assert eb.add(drill)
+
+    # Belt at (6, 5) with input_offset=(-1, 0) -> input at (5, 5) = drill
+    belt_extras = BeltExtras(input_offset=(-1, 0), output_offset=(1, 0))
+    m_belt = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
+    belt = Entity([m_belt], entity_type=EntityType.BELT, speed=1.0,
+                  extras=belt_extras)
+    assert eb.add(belt)
+
+    # Tick 1: drill produces GREEN into itself
+    tick(eb)
+    assert drill.cargo == CargoType.GREEN
+
+    # Tick 2: belt pulls GREEN from drill
+    tick(eb)
+    assert drill.cargo is None, "Belt should have pulled from drill"
+    assert belt.cargo == CargoType.GREEN, "Belt should have drill's cargo"
+    print("  PASS: test_belt_pulls_from_drill")
+
+
+# ── Pylon + power gating tests (Step 8) ────────────────────────
+
+def test_pylon_produces_electron():
+    """Pylon with empty cargo produces ELECTRON."""
+    eb, _ = fresh_entity_env()
+    m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    pylon = Entity([m], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    assert pylon.cargo is None
+    tick(eb)
+    assert pylon.cargo == CargoType.ELECTRON, "Pylon should produce ELECTRON"
+    print("  PASS: test_pylon_produces_electron")
+
+
+def test_pylon_holds_when_full():
+    """Pylon with cargo does nothing."""
+    eb, _ = fresh_entity_env()
+    m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    pylon = Entity([m], entity_type=EntityType.PYLON, speed=1.0,
+                   cargo=CargoType.ELECTRON)
+    assert eb.add(pylon)
+
+    tick(eb)
+    assert pylon.cargo == CargoType.ELECTRON
+    print("  PASS: test_pylon_holds_when_full")
+
+
+def test_belt_pulls_from_pylon():
+    """Belt pulls ELECTRON from adjacent pylon."""
+    eb, _ = fresh_entity_env()
+
+    # Pylon at (5, 5)
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    # Belt at (6, 5) with input at (5, 5)
+    belt_extras = BeltExtras(input_offset=(-1, 0), output_offset=(1, 0))
+    m_b = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
+    belt = Entity([m_b], entity_type=EntityType.BELT, speed=1.0,
+                  extras=belt_extras)
+    assert eb.add(belt)
+
+    # Tick 1: pylon produces ELECTRON
+    tick(eb)
+    assert pylon.cargo == CargoType.ELECTRON
+
+    # Tick 2: belt pulls ELECTRON from pylon
+    tick(eb)
+    assert pylon.cargo is None, "Belt should have pulled from pylon"
+    assert belt.cargo == CargoType.ELECTRON
+    print("  PASS: test_belt_pulls_from_pylon")
+
+
+def test_drill_unpowered_no_produce():
+    """Drill outside pylon radius does not produce."""
+    eb, _ = fresh_entity_env()
+
+    # Ore at (5, 5), drill at (5, 5) — no pylon nearby
+    eb.mino_board.set_ore(5, 5, CargoType.RED)
+    m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    drill = Entity([m], entity_type=EntityType.DRILL, speed=1.0)
+    assert eb.add(drill)
+
+    tick(eb)
+    assert drill.cargo is None, "Unpowered drill should not produce"
+    print("  PASS: test_drill_unpowered_no_produce")
+
+
+def test_drill_powered_produces():
+    """Drill within pylon radius produces normally."""
+    eb, _ = fresh_entity_env()
+
+    # Pylon at (5, 5) with productivity 1.0 -> radius 3.0
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0,
+                   productivity=1.0)
+    assert eb.add(pylon)
+
+    # Drill at (7, 5) — distance = 2 cells (center-to-center), within radius 3.0
+    eb.mino_board.set_ore(7, 5, CargoType.GREEN)
+    m_d = Mino(np.array([[0, 0]]), Transform(7, 5, 0))
+    drill = Entity([m_d], entity_type=EntityType.DRILL, speed=1.0)
+    assert eb.add(drill)
+
+    tick(eb)
+    assert drill.cargo == CargoType.GREEN, "Powered drill should produce"
+    print("  PASS: test_drill_powered_produces")
+
+
+def test_drill_outside_radius_no_produce():
+    """Drill just outside pylon radius does not produce."""
+    eb, _ = fresh_entity_env()
+
+    # Pylon at (5, 5), productivity 1.0 -> radius 3.0
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0,
+                   productivity=1.0)
+    assert eb.add(pylon)
+
+    # Drill at (9, 5) — distance = 4 cells, outside radius 3.0
+    eb.mino_board.set_ore(9, 5, CargoType.RED)
+    m_d = Mino(np.array([[0, 0]]), Transform(9, 5, 0))
+    drill = Entity([m_d], entity_type=EntityType.DRILL, speed=1.0)
+    assert eb.add(drill)
+
+    tick(eb)
+    assert drill.cargo is None, "Drill outside pylon radius should not produce"
+    print("  PASS: test_drill_outside_radius_no_produce")
+
+
+def test_pylon_not_power_gated():
+    """Pylon itself is not power-gated; it always produces."""
+    eb, _ = fresh_entity_env()
+
+    # Single pylon with no other pylons nearby
+    m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    pylon = Entity([m], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    tick(eb)
+    assert pylon.cargo == CargoType.ELECTRON, "Pylon should produce even without other pylons"
+    print("  PASS: test_pylon_not_power_gated")
+
+
 # ── Runner ─────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -1499,4 +1760,21 @@ if __name__ == "__main__":
     test_pull_conflict_resolution()
     test_push_conflict_resolution()
     test_five_belt_chain_with_conflict_resolution()
+    print()
+    print("Running drill + ore tests (Step 7)...")
+    test_ore_layer()
+    test_drill_produces_from_ore()
+    test_drill_no_ore_no_produce()
+    test_drill_holds_when_full()
+    test_drill_multi_ore_colors()
+    test_belt_pulls_from_drill()
+    print()
+    print("Running pylon + power gating tests (Step 8)...")
+    test_pylon_produces_electron()
+    test_pylon_holds_when_full()
+    test_belt_pulls_from_pylon()
+    test_drill_unpowered_no_produce()
+    test_drill_powered_produces()
+    test_drill_outside_radius_no_produce()
+    test_pylon_not_power_gated()
     print("\nAll tests passed!")

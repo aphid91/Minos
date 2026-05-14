@@ -7,11 +7,12 @@ is the first implemented behavior.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .entity_type import EntityType
-from .cargo import CARGO_HUES
+from .cargo import CARGO_HUES, CargoType
 
 if TYPE_CHECKING:
     from .entity_board import EntityBoard
@@ -32,6 +33,13 @@ class PushCargoIntent:
     """Belt/splitter/bridge wants to push its cargo to target."""
     source_id: int    # the pushing entity (belt itself)
     target_id: int    # entity to push cargo to
+
+
+@dataclass
+class SelfProduceIntent:
+    """Drill/pylon produces cargo into its own slot."""
+    entity_id: int
+    cargo_type: int   # CargoType value
 
 
 # ── Offset rotation (matches Transform._ROT row-vector convention) ──
@@ -172,6 +180,109 @@ def _compute_bridge_intent(entity, entity_board):
     return None
 
 
+# ── Drill behavior ──────────────────────────────────────────────
+
+def _compute_drill_intent(entity, entity_board):
+    """Compute a drill's intent: produce ore into self when empty.
+
+    If cargo is None and footprint covers ore cells, extract one unit.
+    If multiple ore colors under footprint, pick via update_count % len(distinct).
+    Ore is not consumed — patches are infinite per spec.
+    """
+    if entity.cargo is not None:
+        return None
+
+    # Collect distinct ore types under footprint
+    mino_board = entity_board.mino_board
+    ore_types = set()
+    for mino in entity.minos:
+        for x, y in mino.world_cells():
+            ore = mino_board.ore_at(x, y)
+            if ore is not None:
+                ore_types.add(ore)
+
+    if not ore_types:
+        return None
+
+    # Pick ore type deterministically
+    sorted_ores = sorted(ore_types)
+    chosen = sorted_ores[entity.update_count % len(sorted_ores)]
+    return SelfProduceIntent(entity_id=entity.id, cargo_type=chosen)
+
+
+# ── Pylon behavior ──────────────────────────────────────────────
+
+def _compute_pylon_intent(entity, entity_board):
+    """Compute a pylon's intent: produce ELECTRON into self when empty."""
+    if entity.cargo is not None:
+        return None
+    return SelfProduceIntent(entity_id=entity.id, cargo_type=CargoType.ELECTRON)
+
+
+# ── Power gating ────────────────────────────────────────────────
+
+PYLON_BASE_RADIUS = 3.0
+
+_POWER_GATED_TYPES = frozenset({
+    EntityType.DRILL,
+    EntityType.ASSEMBLER,
+    EntityType.LAB,
+})
+
+
+def _compute_powered_cells(entity_board):
+    """Compute the set of cells within any pylon's radius disk.
+
+    Returns a frozenset of (x, y) tuples.
+    """
+    powered = set()
+    w, h = entity_board.width, entity_board.height
+
+    for entity in entity_board._entities.values():
+        if entity.entity_type != EntityType.PYLON:
+            continue
+
+        # Compute footprint centroid (cell-center coords)
+        cx, cy = 0.0, 0.0
+        count = 0
+        for mino in entity.minos:
+            for x, y in mino.world_cells():
+                cx += x + 0.5
+                cy += y + 0.5
+                count += 1
+        if count == 0:
+            continue
+        cx /= count
+        cy /= count
+
+        radius = entity.productivity * PYLON_BASE_RADIUS
+        r_sq = radius * radius
+
+        # Scan bounding box of the disk
+        min_x = max(0, int(math.floor(cx - radius)))
+        max_x = min(w - 1, int(math.floor(cx + radius)))
+        min_y = max(0, int(math.floor(cy - radius)))
+        max_y = min(h - 1, int(math.floor(cy + radius)))
+
+        for gx in range(min_x, max_x + 1):
+            for gy in range(min_y, max_y + 1):
+                dx = (gx + 0.5) - cx
+                dy = (gy + 0.5) - cy
+                if dx * dx + dy * dy <= r_sq:
+                    powered.add((gx, gy))
+
+    return frozenset(powered)
+
+
+def _is_powered(entity, powered_cells):
+    """Check if any cell in entity's footprint is within any pylon's radius."""
+    for mino in entity.minos:
+        for x, y in mino.world_cells():
+            if (x, y) in powered_cells:
+                return True
+    return False
+
+
 # ── Conflict resolution ──────────────────────────────────────────
 
 def _resolve_conflicts(intents, entity_board):
@@ -191,12 +302,15 @@ def _resolve_conflicts(intents, entity_board):
 
     pull_groups = defaultdict(list)   # source_id -> [(entity, intent), ...]
     push_groups = defaultdict(list)   # target_id -> [(entity, intent), ...]
+    passthrough = []                  # intents with no conflict (SelfProduceIntent)
 
     for entity, intent in intents:
         if isinstance(intent, PullCargoIntent):
             pull_groups[intent.source_id].append((entity, intent))
         elif isinstance(intent, PushCargoIntent):
             push_groups[intent.target_id].append((entity, intent))
+        else:
+            passthrough.append((entity, intent))
 
     resolved = []
 
@@ -220,6 +334,7 @@ def _resolve_conflicts(intents, entity_board):
                 winner_idx = target.update_count % len(bidders)
                 resolved.append(bidders[winner_idx])
 
+    resolved.extend(passthrough)
     return resolved
 
 
@@ -233,6 +348,9 @@ def tick(entity_board: EntityBoard) -> int:
     """
     # Collect entities sorted by ascending entity ID for determinism.
     entities = sorted(entity_board._entities.values(), key=lambda e: e.id)
+
+    # Pre-compute powered cells from all pylons
+    powered_cells = _compute_powered_cells(entity_board)
 
     # ── Phase 1: Intent ──────────────────────────────────────────
     fired: list[Entity] = []
@@ -258,8 +376,10 @@ def tick(entity_board: EntityBoard) -> int:
         if entity.defunct:
             continue
 
-        # Step 5: Pylon power check (assembler/drill/lab need pylon overlap)
-        # TODO: Step 8 — pylon power gating
+        # Step 5: Power gating — assembler/drill/lab need pylon coverage
+        if entity.entity_type in _POWER_GATED_TYPES:
+            if not _is_powered(entity, powered_cells):
+                continue
 
         # Step 6: Compute intent
         intent = _compute_intent(entity, entity_board)
@@ -289,11 +409,22 @@ def _compute_intent(entity, entity_board):
         return _compute_splitter_intent(entity, entity_board)
     if entity.entity_type == EntityType.BRIDGE:
         return _compute_bridge_intent(entity, entity_board)
+    if entity.entity_type == EntityType.DRILL:
+        return _compute_drill_intent(entity, entity_board)
+    if entity.entity_type == EntityType.PYLON:
+        return _compute_pylon_intent(entity, entity_board)
     return None
 
 
 def _apply_intent(intent, entity, entity_board):
     """Apply a single resolved intent."""
+    if isinstance(intent, SelfProduceIntent):
+        e = entity_board._entities.get(intent.entity_id)
+        if e is not None and e.cargo is None:
+            e.cargo = intent.cargo_type
+            _sync_cargo_visual(e, entity_board.mino_board)
+        return
+
     if isinstance(intent, (PullCargoIntent, PushCargoIntent)):
         source = entity_board._entities.get(intent.source_id)
         target = entity_board._entities.get(intent.target_id)

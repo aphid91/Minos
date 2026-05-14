@@ -10,4 +10,4 @@ from .cargo import CargoType, CARGO_HUES
 from .recipe import (Recipe, MinoTemplate, BeltExtras, SplitterExtras,
                      BridgeExtras, create_starting_recipes)
 from .player_state import PlayerState
-from .tick import tick
+from .tick import tick, PYLON_BASE_RADIUS

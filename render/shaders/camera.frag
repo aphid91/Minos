@@ -2,6 +2,7 @@
 
 uniform usampler2D grid_tex;
 uniform usampler2D selection_grid_tex;
+uniform usampler2D ore_tex;
 uniform vec2 camera_center;  // camera look-at in canvas UV space
 uniform float zoom;           // 1.0 = default, >1 = zoomed in
 uniform vec2 canvas_size;     // grid texture dimensions in pixels
@@ -9,6 +10,9 @@ uniform vec2 target_size;     // render target dimensions in pixels
 uniform vec4 selection_box;   // (x0, y0, x1, y1) in grid-cell coords; vec4(0) = inactive
 uniform int port_count;       // 0..8: number of active port indicators
 uniform vec3 ports[8];        // (x, y, type) per port; type: 0=input, 1=output
+uniform vec2 pylon_center;   // pylon centroid in cell-space (fractional)
+uniform float pylon_radius;  // pylon radius in cell units
+uniform int pylon_active;    // 0 = inactive, 1 = show radius overlay
 
 // MINO_STRUCT
 struct Mino {
@@ -23,6 +27,17 @@ layout(std430, binding = 0) readonly buffer MinoBuffer {
 
 in vec2 uv;
 out vec4 fragColor;
+
+// Ore hue lookup: index = ore_value - 1 (CargoType enum order: RED=0..PURPLE=6)
+const float ORE_HUES[7] = float[7](
+    0.0,    // RED
+    0.083,  // ORANGE
+    0.167,  // YELLOW
+    0.333,  // GREEN
+    0.50,   // SKY_BLUE
+    0.667,  // BLUE
+    0.833   // PURPLE
+);
 
 vec3 hsv2rgb(vec3 c) {
     vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0);
@@ -103,7 +118,15 @@ void main() {
             fragColor = vec4(base, 1.0);
         }
     } else {
-        fragColor = vec4(0.05, 0.0, 0.0, 1.0);
+        // Empty cell: check for ore
+        uint ore_val = texelFetch(ore_tex, cell, 0).r;
+        if (ore_val > 0u && ore_val <= 7u) {
+            float ore_hue = ORE_HUES[ore_val - 1u];
+            vec3 ore_color = hsv2rgb(vec3(ore_hue, 0.4, 0.25));
+            fragColor = vec4(ore_color, 1.0);
+        } else {
+            fragColor = vec4(0.05, 0.0, 0.0, 1.0);
+        }
     }
 
     // ── Selection box frame overlay ────────────────────────────────
@@ -157,6 +180,22 @@ void main() {
                 fragColor = vec4(port_color, 1.0);
             }
             break;
+        }
+    }
+
+    // ── Pylon radius overlay ─────────────────────────────────────
+    if (pylon_active != 0) {
+        vec2 frag_cell = canvas_uv * vec2(size);
+        float dist = distance(frag_cell, pylon_center);
+        if (dist <= pylon_radius) {
+            float alpha = 0.15;
+            // Soft fade at the edge
+            float edge = pylon_radius - dist;
+            if (edge < 0.5) {
+                alpha *= edge / 0.5;
+            }
+            vec3 tint = vec3(0.2, 0.6, 1.0);  // blue tint for power
+            fragColor.rgb = mix(fragColor.rgb, tint, alpha);
         }
     }
 }
