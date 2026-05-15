@@ -100,7 +100,12 @@ void main() {
         // MINO_STRUCT
         float hue = minos[board_id].hue;
         float cargo_hue = minos[board_id].cargo_hue;
-        vec3 base = hsv2rgb(vec3(hue, 0.8, 1.0));
+        vec3 base;
+        if (hue >= 0.999) {
+            base = vec3(0.85);  // White-line mino: light gray
+        } else {
+            base = hsv2rgb(vec3(hue, 0.8, 1.0));
+        }
 
         // Cargo indicator: centered colored dot (inner 40% of cell)
         if (cargo_hue >= 0.0) {

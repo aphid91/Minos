@@ -3,12 +3,15 @@ from ui import UIBase
 from viewport import ViewportWindow
 from inventory_window import InventoryWindow
 from recipe_window import RecipeWindow
+import random as _random
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
                     PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
                     EntityType, create_starting_recipes, tick,
                     AssemblerState, LabState, cost_to_cargo_types,
                     Species, SPECIES_BY_ID, compute_all_demands)
-from engine.challenge import Challenge
+from engine.challenge import Challenge, is_challenge_solved
+from engine.generator import generate_challenge
+from engine.minter import mint_recipe, compute_footprint, compute_adjacent_cells
 from engine.tick import _world_offset, PYLON_BASE_RADIUS
 from render import GridRenderer
 
@@ -71,6 +74,16 @@ class Orchestrator:
         # Research placement: which species is being placed
         self._research_place_species: Species | None = None
 
+        # Research workflow state (Step 12)
+        self._research_parent_recipe = None  # Recipe being upgraded
+
+        # I/O picking mode state (Step 12)
+        self._io_pick_footprint: set[tuple[int, int]] | None = None
+        self._io_pick_adjacent: set[tuple[int, int]] | None = None
+        self._io_pick_input: tuple[int, int] | None = None
+        self._io_pick_outputs: list[tuple[int, int]] = []
+        self._io_pick_needed_outputs: int = 0  # 1 for belt, 2 for splitter
+
         # Camera state saved per board mode
         self._game_camera_state: tuple[float, float, float] = (0.5, 0.5, 1.0)
         self._research_camera_state: tuple[float, float, float] = (0.5, 0.5, 2.0)
@@ -85,7 +98,7 @@ class Orchestrator:
 
         # Inventory and recipe windows
         self.inventory_window = InventoryWindow(self.player_state, self)
-        self.recipe_window = RecipeWindow(self.player_state)
+        self.recipe_window = RecipeWindow(self.player_state, self)
 
         # UI (pure imgui plumbing — delegates viewport panel to ViewportWindow)
         self.ui = UIBase(window)
@@ -116,9 +129,13 @@ class Orchestrator:
         """Remove entity from entity_board and add its minos to selection.
 
         Returns True if successful, False if any mino overlaps selection.
+        White-line minos (species=None) are immovable and cannot be selected.
         """
         entity = self.entity_board._entities.get(entity_id)
         if entity is None:
+            return False
+        # White-line minos are immovable
+        if all(m.species is None for m in entity.minos):
             return False
         if any(self._mino_overlaps_selection(m) for m in entity.minos):
             return False
@@ -176,13 +193,22 @@ class Orchestrator:
             elif button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
                 self._place_cancel()
 
+        elif self.mode == "io_pick":
+            if button == glfw.MOUSE_BUTTON_LEFT and action == glfw.PRESS:
+                self._io_pick_click(vp_mouse)
+            elif button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
+                self._exit_io_pick_mode()
+
     def on_key(self, key: int, action: int, mods: int):
         if action != glfw.PRESS:
             return
 
-        # Escape cancels placement mode
+        # Escape cancels placement or io_pick mode
         if key == glfw.KEY_ESCAPE and self.mode == "place":
             self._place_cancel()
+            return
+        if key == glfw.KEY_ESCAPE and self.mode == "io_pick":
+            self._exit_io_pick_mode()
             return
 
         # Rotation: works whenever selection is non-empty, in any mode
@@ -643,7 +669,11 @@ class Orchestrator:
         self.mode = "place"
 
     def clear_research_board(self):
-        """Remove all entities and minos from the research board."""
+        """Remove all entities and minos from the research board.
+
+        If an active challenge has white-line cells, re-places them
+        after clearing so the immovable markers remain.
+        """
         # Deselect first if we're on the research board
         if self.board_mode == "research":
             if self._selected_entities:
@@ -657,6 +687,188 @@ class Orchestrator:
                 for mino in entity.minos:
                     mino.release()
                 entity.release()
+        # Re-place white-line minos if active challenge has them
+        if (self._active_challenge is not None
+                and self._active_challenge.white_line_cells):
+            self._place_white_line_minos(self._active_challenge.white_line_cells)
+
+    # ── Research workflow (Step 12) ─────────────────────────────
+
+    def spend_research_point(self, recipe_id: int):
+        """Spend one research point to generate a challenge for a recipe.
+
+        Decrements the recipe's research points, generates a challenge,
+        clears the research board, and switches to research mode.
+        """
+        rs = self.player_state.research.get(recipe_id)
+        if rs is None or rs.points <= 0:
+            return
+
+        recipe = self.player_state.recipes.get(recipe_id)
+        if recipe is None:
+            return
+
+        # Spend the point
+        rs.points -= 1
+
+        # Store parent recipe reference for minting later
+        self._research_parent_recipe = recipe
+
+        # Generate challenge
+        challenge = generate_challenge(recipe, _random.Random())
+
+        # Clear research board (without challenge yet, to avoid re-placing
+        # old white-line minos), set challenge, then switch
+        self._active_challenge = None
+        self.clear_research_board()
+        self.switch_to_research(challenge)
+
+        # Place white-line minos if bridge challenge
+        if challenge.white_line_cells:
+            self._place_white_line_minos(challenge.white_line_cells)
+
+    def _place_white_line_minos(self, cells: tuple[tuple[int, int], ...]):
+        """Place immovable white-line minos on the research board.
+
+        White-line minos have species=None and hue=1.0 (rendered as light gray).
+        They are placed directly on the entity board and cannot be selected.
+        """
+        for x, y in cells:
+            mino = Mino([(0, 0)], Transform(x, y, 0))
+            mino.hue = 1.0  # White sentinel — shader renders as light gray
+            entity = Entity([mino])
+            self._research_entity_board.add(entity)
+
+    def complete_challenge(self):
+        """Validate the current challenge solution and begin minting.
+
+        For belt/splitter: enters io_pick mode for I/O port selection.
+        For bridge: auto-derives I/O from white-line position.
+        For others: mints immediately with no extras.
+        """
+        if self._active_challenge is None or self._research_parent_recipe is None:
+            return
+
+        if not is_challenge_solved(self._active_challenge, self.board):
+            return
+
+        parent = self._research_parent_recipe
+
+        if parent.entity_type in (EntityType.BELT, EntityType.SPLITTER,
+                                   EntityType.BRIDGE):
+            self._enter_io_pick_mode()
+        else:
+            # Assembler, Drill, Lab, Pylon: no I/O extras needed
+            self._finalize_mint(None)
+
+    def _finalize_mint(self, extras):
+        """Mint the recipe, add it to player state, and return to game mode."""
+        recipe = mint_recipe(
+            challenge=self._active_challenge,
+            board=self.board,
+            parent_recipe=self._research_parent_recipe,
+            extras=extras,
+        )
+
+        # Add new recipe to player state with 1 starting copy
+        self.player_state.add_recipe(recipe, starting_count=1)
+
+        # Initialize research tracking for the new recipe
+        self.player_state.ensure_research(recipe.id)
+
+        # Clean up research state
+        self._research_parent_recipe = None
+        self._active_challenge = None
+
+        # Clear research board and return to game
+        self.clear_research_board()
+        self.switch_to_game()
+
+    def abandon_challenge(self):
+        """Abandon the current challenge without refunding the research point."""
+        self._research_parent_recipe = None
+        self._active_challenge = None
+        self.clear_research_board()
+        self.switch_to_game()
+
+    # ── I/O picking mode (Step 12) ──────────────────────────────
+
+    def _enter_io_pick_mode(self):
+        """Enter I/O picking mode after challenge validation for belt/splitter."""
+        footprint = compute_footprint(self.board)
+        adjacent = compute_adjacent_cells(
+            footprint, self.board.width, self.board.height)
+
+        self._io_pick_footprint = footprint
+        self._io_pick_adjacent = adjacent
+        self._io_pick_input = None
+        self._io_pick_outputs = []
+
+        parent = self._research_parent_recipe
+        if parent.entity_type == EntityType.SPLITTER:
+            self._io_pick_needed_outputs = 2
+        else:  # BELT or BRIDGE
+            self._io_pick_needed_outputs = 1
+
+        self.mode = "io_pick"
+
+    def _io_pick_click(self, vp_mouse):
+        """Handle a click during I/O picking mode."""
+        cell = self._screen_to_grid(vp_mouse)
+
+        if self._io_pick_adjacent is None or cell not in self._io_pick_adjacent:
+            return  # Clicked outside valid adjacent cells
+
+        if self._io_pick_input is None:
+            # First click: set input port
+            self._io_pick_input = cell
+        else:
+            # Subsequent clicks: set output port(s)
+            if cell == self._io_pick_input:
+                return  # Can't reuse input cell as output
+            if cell in self._io_pick_outputs:
+                return  # Already picked this cell
+            self._io_pick_outputs.append(cell)
+
+        # Check if all ports are picked
+        if (self._io_pick_input is not None
+                and len(self._io_pick_outputs) >= self._io_pick_needed_outputs):
+            self._finish_io_pick()
+
+    def _finish_io_pick(self):
+        """All I/O ports picked — build extras and mint the recipe."""
+        parent = self._research_parent_recipe
+        inp = self._io_pick_input
+
+        if parent.entity_type == EntityType.BELT:
+            extras = BeltExtras(
+                input_offset=inp,
+                output_offset=self._io_pick_outputs[0],
+            )
+        elif parent.entity_type == EntityType.SPLITTER:
+            extras = SplitterExtras(
+                input_offset=inp,
+                output_offsets=tuple(self._io_pick_outputs),
+            )
+        elif parent.entity_type == EntityType.BRIDGE:
+            extras = BridgeExtras(
+                input_offset=inp,
+                output_offset=self._io_pick_outputs[0],
+            )
+        else:
+            extras = None
+
+        self._exit_io_pick_mode()
+        self._finalize_mint(extras)
+
+    def _exit_io_pick_mode(self):
+        """Exit I/O picking mode without minting."""
+        self._io_pick_footprint = None
+        self._io_pick_adjacent = None
+        self._io_pick_input = None
+        self._io_pick_outputs = []
+        self._io_pick_needed_outputs = 0
+        self.mode = "select"
 
     # ── Demand indicators (research board) ────────────────────
 
@@ -794,6 +1006,8 @@ class Orchestrator:
             self._update_move()
         elif self.mode == "place":
             self._update_place()
+        elif self.mode == "io_pick":
+            pass  # Click-driven, no per-frame update needed
 
         # Compute selection box for shader overlay
         selection_box = (0.0, 0.0, 0.0, 0.0)
@@ -804,6 +1018,12 @@ class Orchestrator:
         # Compute port cells for single-entity selection
         input_ports, output_ports = self._compute_port_cells()
 
+        # I/O pick mode: show picked ports via port overlay, adjacent cells via demand overlay
+        if self.mode == "io_pick":
+            if self._io_pick_input is not None:
+                input_ports = [self._io_pick_input]
+            output_ports = list(self._io_pick_outputs)
+
         # Compute pylon radius overlay for single-pylon selection
         pylon_overlay = self._compute_pylon_overlay()
 
@@ -811,6 +1031,18 @@ class Orchestrator:
         demand_indicators = None
         if self.board_mode == "research" and self._active_challenge is not None:
             demand_indicators = self._compute_demand_indicators()
+
+        # I/O pick mode: highlight unpicked adjacent cells via demand indicators
+        if self.mode == "io_pick" and self._io_pick_adjacent is not None:
+            io_indicators = []
+            picked = set()
+            if self._io_pick_input is not None:
+                picked.add(self._io_pick_input)
+            picked.update(self._io_pick_outputs)
+            for x, y in self._io_pick_adjacent:
+                if (x, y) not in picked and len(io_indicators) < 32:
+                    io_indicators.append((float(x) + 0.5, float(y) + 0.5, 0.5))
+            demand_indicators = io_indicators
 
         # Render grid to offscreen framebuffer
         self.renderer.render(selection_box=selection_box,

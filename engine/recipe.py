@@ -83,6 +83,7 @@ class Recipe:
     research_threshold: int = 0       # Step 10+
     research_progress: int = 0        # Step 10+
     research_points: int = 0          # Step 10+
+    source_constraints: dict | None = None  # {species_id: {species_id: count}} from minting challenge
 
 
 # ── Species-name → CargoType mapping ────────────────────────────

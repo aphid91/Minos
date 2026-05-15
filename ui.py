@@ -289,10 +289,27 @@ class UIBase:
         imgui.separator()
         imgui.text("Research Mode")
 
-        # ── Challenge selector ───────────────────────────────
+        # ── I/O pick mode instructions ────────────────────────
+        if orch.mode == "io_pick":
+            imgui.separator()
+            imgui.text_colored(imgui.ImVec4(1, 1, 0, 1), "I/O Port Picking")
+            if orch._io_pick_input is None:
+                imgui.text("Click an adjacent cell to set INPUT")
+            else:
+                imgui.text(f"Input: {orch._io_pick_input}")
+                remaining = orch._io_pick_needed_outputs - len(orch._io_pick_outputs)
+                if remaining > 0:
+                    imgui.text(f"Click {remaining} cell(s) to set OUTPUT(s)")
+                for i, out in enumerate(orch._io_pick_outputs):
+                    imgui.text(f"Output {i+1}: {out}")
+            imgui.text("Right-click or Escape to cancel")
+            return  # Don't show other research UI during I/O picking
+
+        # ── Challenge selector (test/debug) ───────────────────
         imgui.text("Test Challenges:")
         for name, factory in ALL_TEST_CHALLENGES:
             if imgui.button(f"{name}##challenge"):
+                orch._research_parent_recipe = None
                 orch.clear_research_board()
                 orch._active_challenge = factory()
             imgui.same_line()
@@ -302,6 +319,12 @@ class UIBase:
         challenge = orch._active_challenge
         if challenge is not None:
             imgui.separator()
+
+            # Show parent recipe info if this is a real challenge
+            if orch._research_parent_recipe is not None:
+                parent = orch._research_parent_recipe
+                imgui.text(f"Upgrading: {parent.name} (Tier {parent.tier})")
+
             imgui.text("Constraints:")
             for src_id, demands in challenge.constraints.items():
                 src = SPECIES_BY_ID.get(src_id)
@@ -316,6 +339,10 @@ class UIBase:
             if len(board._minos) > 0:
                 if is_challenge_solved(challenge, board):
                     imgui.text_colored(imgui.ImVec4(0, 1, 0, 1), "SOLVED!")
+                    # Complete & Mint button (only for real challenges)
+                    if orch._research_parent_recipe is not None:
+                        if imgui.button("Complete & Mint"):
+                            orch.complete_challenge()
                 else:
                     imgui.text_colored(imgui.ImVec4(1, 0.5, 0, 1), "Not yet solved")
 
@@ -335,6 +362,11 @@ class UIBase:
             imgui.separator()
             if imgui.button("Clear Board"):
                 orch.clear_research_board()
+
+            # ── Abandon button (only for real challenges) ────
+            if orch._research_parent_recipe is not None:
+                if imgui.button("Abandon Challenge"):
+                    orch.abandon_challenge()
 
     # ── Cleanup ───────────────────────────────────────────────────
 

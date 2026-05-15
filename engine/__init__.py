@@ -16,3 +16,6 @@ from .challenge import (Challenge, make_challenge, demand_status,
                         is_mino_satisfied, is_challenge_solved,
                         compute_all_demands)
 from .test_challenges import ALL_TEST_CHALLENGES
+from .schedule import stats_for_tier
+from .generator import generate_challenge
+from .minter import mint_recipe, compute_footprint, compute_adjacent_cells

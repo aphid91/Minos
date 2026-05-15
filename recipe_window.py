@@ -1,7 +1,7 @@
 """Recipe window -- browse all available recipes and their stats.
 
-Shows name, type, tier, speed, productivity, species, and research progress.
-Challenge buttons and recipe assignment UI are future steps.
+Shows name, type, tier, speed, productivity, species, research progress,
+and "Generate Challenge" button when research points are available.
 """
 
 from imgui_bundle import imgui
@@ -12,8 +12,9 @@ from engine.entity_type import EntityType
 class RecipeWindow:
     """ImGui panel showing recipe details, grouped by entity type."""
 
-    def __init__(self, player_state: PlayerState):
+    def __init__(self, player_state: PlayerState, orchestrator=None):
         self.player_state = player_state
+        self.orchestrator = orchestrator
 
     def frame(self):
         imgui.begin("Recipes")
@@ -40,6 +41,10 @@ class RecipeWindow:
                             imgui.ImVec2(-1, 0),
                             f"Research: {rs.progress}/{rs.threshold}")
                         imgui.text(f"  Research Points: {rs.points}")
+                        # Generate Challenge button (Step 12)
+                        if rs.points > 0 and self.orchestrator is not None:
+                            if imgui.button(f"Generate Challenge##{recipe.id}_gen"):
+                                self.orchestrator.spend_research_point(recipe.id)
                     imgui.separator()
 
         imgui.end()
