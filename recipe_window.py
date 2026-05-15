@@ -1,7 +1,7 @@
 """Recipe window -- browse all available recipes and their stats.
 
-Step 3 minimal version: name, type, tier, speed, productivity, mino species.
-Research progress, challenge buttons, recipe assignment -- all future steps.
+Shows name, type, tier, speed, productivity, species, and research progress.
+Challenge buttons and recipe assignment UI are future steps.
 """
 
 from imgui_bundle import imgui
@@ -32,6 +32,14 @@ class RecipeWindow:
                     imgui.text(f"  Speed: {recipe.speed:.2f}  "
                                f"Productivity: {recipe.productivity:.1f}")
                     imgui.text(f"  Minos: {len(recipe.minos)}")
+                    # Research progress (Step 10)
+                    rs = self.player_state.research.get(recipe.id)
+                    if rs:
+                        fraction = rs.progress / rs.threshold if rs.threshold > 0 else 0.0
+                        imgui.progress_bar(fraction,
+                            imgui.ImVec2(-1, 0),
+                            f"Research: {rs.progress}/{rs.threshold}")
+                        imgui.text(f"  Research Points: {rs.points}")
                     imgui.separator()
 
         imgui.end()

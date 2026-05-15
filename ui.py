@@ -180,6 +180,78 @@ class UIBase:
                 imgui.text(f"Click grid to place {current_ore.name} ore")
                 if imgui.button("Cancel Ore##cancel_ore"):
                     orch._ore_place_type = None
+
+            # ── Assembler configuration (Step 9) ──────────────────
+            selected = self.orchestrator._selected_entities
+            assemblers = [e for e in selected.values()
+                          if e.entity_type == EntityType.ASSEMBLER]
+            if len(assemblers) == 1:
+                asm = assemblers[0]
+                imgui.separator()
+                imgui.text("Assembler Configuration")
+
+                # Show current assignment and remaining cost
+                if asm.state and asm.state.target_recipe_id is not None:
+                    target = self.orchestrator.player_state.recipes.get(
+                        asm.state.target_recipe_id)
+                    if target:
+                        imgui.text(f"Producing: {target.name}")
+                        for ct_val, count in sorted(asm.state.remaining_cost.items()):
+                            if count > 0:
+                                imgui.text(f"  {CargoType(ct_val).name}: {count}")
+                    else:
+                        imgui.text("Producing: (unknown recipe)")
+                else:
+                    imgui.text("No recipe assigned")
+
+                # Recipe selector
+                imgui.text("Assign recipe:")
+                for recipe in self.orchestrator.player_state.recipes.values():
+                    label = f"{recipe.name} (T{recipe.tier})##{recipe.id}_asm"
+                    if imgui.button(label):
+                        self.orchestrator.assign_assembler_recipe(asm, recipe.id)
+                    imgui.same_line()
+                imgui.new_line()
+
+            # ── Lab configuration (Step 10) ──────────────────
+            labs = [e for e in selected.values()
+                    if e.entity_type == EntityType.LAB]
+            if len(labs) == 1:
+                lab = labs[0]
+                imgui.separator()
+                imgui.text("Lab Configuration")
+
+                # Show current assignment and status
+                if lab.state and lab.state.target_recipe_id is not None:
+                    target = self.orchestrator.player_state.recipes.get(
+                        lab.state.target_recipe_id)
+                    if target:
+                        imgui.text(f"Researching: {target.name}")
+                        status = "Idle" if lab.state.idle else "Active"
+                        imgui.text(f"Status: {status}")
+
+                        # Show research progress
+                        rs = self.orchestrator.player_state.research.get(
+                            lab.state.target_recipe_id)
+                        if rs:
+                            fraction = rs.progress / rs.threshold if rs.threshold > 0 else 0.0
+                            imgui.progress_bar(fraction,
+                                imgui.ImVec2(-1, 0),
+                                f"{rs.progress}/{rs.threshold}")
+                            imgui.text(f"Research Points: {rs.points}")
+                    else:
+                        imgui.text("Researching: (unknown recipe)")
+                else:
+                    imgui.text("No recipe assigned")
+
+                # Recipe selector
+                imgui.text("Assign recipe:")
+                for recipe in self.orchestrator.player_state.recipes.values():
+                    label = f"{recipe.name} (T{recipe.tier})##{recipe.id}_lab"
+                    if imgui.button(label):
+                        self.orchestrator.assign_lab_recipe(lab, recipe.id)
+                    imgui.same_line()
+                imgui.new_line()
         imgui.end()
 
         # ── Inventory panel ──────────────────────────────────────

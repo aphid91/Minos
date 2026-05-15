@@ -1,14 +1,28 @@
-"""Player state: recipe registry and inventory.
+"""Player state: recipe registry, inventory, and research progress.
 
 Pure data — no UI or graphics dependencies.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from .entity_type import EntityType
 from .recipe import Recipe
+
+
+@dataclass
+class ResearchState:
+    """Mutable research progress for a single recipe.
+
+    threshold: lab activations needed for the next research point.
+    progress: current count toward threshold.
+    points: accumulated research points, available to spend on challenges.
+    """
+    threshold: int
+    progress: int = 0
+    points: int = 0
 
 
 @dataclass
@@ -17,6 +31,7 @@ class PlayerState:
 
     recipes: dict[int, Recipe] = field(default_factory=dict)    # recipe_id -> Recipe
     inventory: dict[int, int] = field(default_factory=dict)     # recipe_id -> count
+    research: dict[int, ResearchState] = field(default_factory=dict)  # recipe_id -> ResearchState
 
     def add_recipe(self, recipe: Recipe, starting_count: int = 0) -> None:
         """Register a recipe and optionally set starting inventory."""
@@ -42,3 +57,23 @@ class PlayerState:
     def add_to_inventory(self, recipe_id: int, count: int = 1) -> None:
         """Add copies of a recipe to inventory."""
         self.inventory[recipe_id] = self.inventory.get(recipe_id, 0) + count
+
+    def ensure_research(self, recipe_id: int) -> ResearchState:
+        """Get or create the ResearchState for a recipe."""
+        if recipe_id not in self.research:
+            recipe = self.recipes.get(recipe_id)
+            tier = recipe.tier if recipe else 0
+            threshold = 10 * (tier + 1)
+            self.research[recipe_id] = ResearchState(threshold=threshold)
+        return self.research[recipe_id]
+
+    def award_research_progress(self, recipe_id: int) -> bool:
+        """Increment research progress. Returns True if a point was awarded."""
+        rs = self.ensure_research(recipe_id)
+        rs.progress += 1
+        if rs.progress >= rs.threshold:
+            rs.points += 1
+            rs.progress = 0
+            rs.threshold = math.ceil(rs.threshold * 1.5)
+            return True
+        return False

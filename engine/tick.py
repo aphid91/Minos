@@ -42,6 +42,21 @@ class SelfProduceIntent:
     cargo_type: int   # CargoType value
 
 
+@dataclass
+class ConsumeCargoIntent:
+    """Assembler consumes cargo from an adjacent entity (cargo is destroyed)."""
+    assembler_id: int   # the consuming assembler
+    source_id: int      # entity whose cargo will be consumed
+    cargo_type: int     # CargoType value being consumed
+
+
+@dataclass
+class ProduceResearchIntent:
+    """Active lab produces one unit of research toward its target recipe."""
+    lab_id: int
+    target_recipe_id: int
+
+
 # ── Offset rotation (matches Transform._ROT row-vector convention) ──
 
 _ROT_OFFSETS = [
@@ -64,7 +79,6 @@ _PUSH_ACCEPTORS = frozenset({
     EntityType.BELT,
     EntityType.SPLITTER,
     EntityType.BRIDGE,
-    # EntityType.ASSEMBLER — deferred to Step 9
 })
 
 
@@ -219,6 +233,76 @@ def _compute_pylon_intent(entity, entity_board):
     return SelfProduceIntent(entity_id=entity.id, cargo_type=CargoType.ELECTRON)
 
 
+# ── Assembler behavior ──────────────────────────────────────────
+
+def _adjacent_entities(entity, entity_board):
+    """Return list of distinct adjacent Entity objects via mino adjacency graph."""
+    seen = set()
+    result = []
+    graph = entity_board.mino_board._graph
+    m2e = entity_board._mino_to_entity
+    entities = entity_board._entities
+    own_id = entity.id
+    for mino in entity.minos:
+        for neighbor_mino_id in graph.get(mino._id, set()):
+            eid = m2e.get(neighbor_mino_id)
+            if eid is not None and eid != own_id and eid not in seen:
+                seen.add(eid)
+                adj = entities.get(eid)
+                if adj is not None:
+                    result.append(adj)
+    return result
+
+
+def _compute_assembler_intent(entity, entity_board):
+    """Compute assembler's consume intents: pull matching cargo from neighbors.
+
+    Returns a list of ConsumeCargoIntent (one per adjacent entity whose
+    cargo matches a remaining need).  An empty list if no recipe is assigned
+    or nothing is needed.
+    """
+    state = entity.state
+    if state is None or state.target_recipe_id is None:
+        return []
+
+    if not state.remaining_cost or all(v <= 0 for v in state.remaining_cost.values()):
+        return []
+
+    intents = []
+    for adj in _adjacent_entities(entity, entity_board):
+        if adj.cargo is None:
+            continue
+        cargo_key = int(adj.cargo)
+        if state.remaining_cost.get(cargo_key, 0) > 0:
+            intents.append(ConsumeCargoIntent(
+                assembler_id=entity.id,
+                source_id=adj.id,
+                cargo_type=cargo_key,
+            ))
+    return intents
+
+
+# ── Lab behavior ───────────────────────────────────────────────
+
+def _compute_lab_intent(entity, entity_board):
+    """Compute lab's intent: emit research if active, nothing if idle.
+
+    When active, the lab emits a ProduceResearchIntent and returns to idle.
+    Activation is handled externally by assembler completion in post-apply.
+    """
+    state = entity.state
+    if state is None or state.target_recipe_id is None:
+        return None
+    if state.idle:
+        return None
+    # Lab is active: produce research and go back to idle
+    state.idle = True
+    return ProduceResearchIntent(
+        lab_id=entity.id,
+        target_recipe_id=state.target_recipe_id,
+    )
+
+
 # ── Power gating ────────────────────────────────────────────────
 
 PYLON_BASE_RADIUS = 3.0
@@ -307,6 +391,8 @@ def _resolve_conflicts(intents, entity_board):
     for entity, intent in intents:
         if isinstance(intent, PullCargoIntent):
             pull_groups[intent.source_id].append((entity, intent))
+        elif isinstance(intent, ConsumeCargoIntent):
+            pull_groups[intent.source_id].append((entity, intent))
         elif isinstance(intent, PushCargoIntent):
             push_groups[intent.target_id].append((entity, intent))
         else:
@@ -340,10 +426,13 @@ def _resolve_conflicts(intents, entity_board):
 
 # ── Tick driver ───────────────────────────────────────────────────
 
-def tick(entity_board: EntityBoard) -> int:
+def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
     """Execute one tick: two-phase update over all entities.
 
-    Returns the number of entities that fired (update_counter reached 1.0).
+    Returns (fired_count, produced_recipe_ids, research_recipe_ids) where:
+    - fired_count is the number of entities whose update_counter reached 1.0
+    - produced_recipe_ids lists recipe IDs completed by assemblers this tick
+    - research_recipe_ids lists recipe IDs that received one unit of research
     Increments entity_board.tick_count by 1.
     """
     # Collect entities sorted by ascending entity ID for determinism.
@@ -381,15 +470,44 @@ def tick(entity_board: EntityBoard) -> int:
             if not _is_powered(entity, powered_cells):
                 continue
 
-        # Step 6: Compute intent
-        intent = _compute_intent(entity, entity_board)
-        if intent is not None:
+        # Step 6: Compute intent(s)
+        for intent in _compute_intent(entity, entity_board):
             intents.append((entity, intent))
 
     # ── Phase 2: Apply (with conflict resolution) ────────────────
     resolved = _resolve_conflicts(intents, entity_board)
+    research_recipe_ids: list[int] = []
     for entity, intent in resolved:
-        _apply_intent(intent, entity, entity_board)
+        _apply_intent(intent, entity, entity_board, research_recipe_ids)
+
+    # ── Post-apply: assembler completion check ─────────────────
+    produced_recipe_ids: list[int] = []
+    for entity in fired:
+        if (entity.entity_type == EntityType.ASSEMBLER
+                and entity.state is not None
+                and entity.state.target_recipe_id is not None
+                and entity.state.remaining_cost):
+            if all(v <= 0 for v in entity.state.remaining_cost.values()):
+                recipe_id = entity.state.target_recipe_id
+                # Check for adjacent idle labs with matching target recipe
+                adj_labs = sorted(
+                    [adj for adj in _adjacent_entities(entity, entity_board)
+                     if (adj.entity_type == EntityType.LAB
+                         and adj.state is not None
+                         and adj.state.target_recipe_id == recipe_id
+                         and adj.state.idle)],
+                    key=lambda e: e.id,
+                )
+                if adj_labs:
+                    # Activate one lab via round-robin; output is consumed
+                    chosen = adj_labs[entity.update_count % len(adj_labs)]
+                    chosen.state.idle = False
+                else:
+                    # No matching lab — output goes to player inventory
+                    produced_recipe_ids.append(recipe_id)
+
+                # Reset remaining_cost for next production cycle
+                entity.state.remaining_cost = dict(entity.state.cost_template)
 
     # Post-apply: increment update_count for all entities that fired
     for entity in fired:
@@ -398,31 +516,61 @@ def tick(entity_board: EntityBoard) -> int:
     # Increment global tick counter
     entity_board.tick_count += 1
 
-    return len(fired)
+    return len(fired), produced_recipe_ids, research_recipe_ids
 
 
 def _compute_intent(entity, entity_board):
-    """Dispatch to the entity type's behavior to compute an intent."""
+    """Dispatch to the entity type's behavior.  Returns a list of intents."""
+    if entity.entity_type == EntityType.ASSEMBLER:
+        return _compute_assembler_intent(entity, entity_board)
+    # Single-intent behaviors: wrap in a list
+    intent = None
     if entity.entity_type == EntityType.BELT:
-        return _compute_belt_intent(entity, entity_board)
-    if entity.entity_type == EntityType.SPLITTER:
-        return _compute_splitter_intent(entity, entity_board)
-    if entity.entity_type == EntityType.BRIDGE:
-        return _compute_bridge_intent(entity, entity_board)
-    if entity.entity_type == EntityType.DRILL:
-        return _compute_drill_intent(entity, entity_board)
-    if entity.entity_type == EntityType.PYLON:
-        return _compute_pylon_intent(entity, entity_board)
-    return None
+        intent = _compute_belt_intent(entity, entity_board)
+    elif entity.entity_type == EntityType.SPLITTER:
+        intent = _compute_splitter_intent(entity, entity_board)
+    elif entity.entity_type == EntityType.BRIDGE:
+        intent = _compute_bridge_intent(entity, entity_board)
+    elif entity.entity_type == EntityType.DRILL:
+        intent = _compute_drill_intent(entity, entity_board)
+    elif entity.entity_type == EntityType.PYLON:
+        intent = _compute_pylon_intent(entity, entity_board)
+    elif entity.entity_type == EntityType.LAB:
+        intent = _compute_lab_intent(entity, entity_board)
+    return [intent] if intent is not None else []
 
 
-def _apply_intent(intent, entity, entity_board):
+def _apply_intent(intent, entity, entity_board, research_recipe_ids=None):
     """Apply a single resolved intent."""
+    if isinstance(intent, ProduceResearchIntent):
+        if research_recipe_ids is not None:
+            research_recipe_ids.append(intent.target_recipe_id)
+        return
+
     if isinstance(intent, SelfProduceIntent):
         e = entity_board._entities.get(intent.entity_id)
         if e is not None and e.cargo is None:
             e.cargo = intent.cargo_type
             _sync_cargo_visual(e, entity_board.mino_board)
+        return
+
+    if isinstance(intent, ConsumeCargoIntent):
+        source = entity_board._entities.get(intent.source_id)
+        assembler = entity_board._entities.get(intent.assembler_id)
+        if source is None or assembler is None:
+            return
+        if source.cargo is None:
+            return
+        if assembler.state is None:
+            return
+        cargo_key = int(source.cargo)
+        remaining = assembler.state.remaining_cost.get(cargo_key, 0)
+        if remaining <= 0:
+            return
+        # Consume: remove cargo from source, decrement remaining_cost
+        source.cargo = None
+        _sync_cargo_visual(source, entity_board.mino_board)
+        assembler.state.remaining_cost[cargo_key] = remaining - 1
         return
 
     if isinstance(intent, (PullCargoIntent, PushCargoIntent)):

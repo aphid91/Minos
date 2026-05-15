@@ -5,7 +5,8 @@ from inventory_window import InventoryWindow
 from recipe_window import RecipeWindow
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
                     PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
-                    EntityType, create_starting_recipes, tick)
+                    EntityType, create_starting_recipes, tick,
+                    AssemblerState, LabState, cost_to_cargo_types)
 from engine.tick import _world_offset, PYLON_BASE_RADIUS
 from render import GridRenderer
 
@@ -339,11 +340,18 @@ class Orchestrator:
             ))
             minos.append(m)
 
+        if recipe.entity_type == EntityType.ASSEMBLER:
+            state = AssemblerState()
+        elif recipe.entity_type == EntityType.LAB:
+            state = LabState()
+        else:
+            state = None
         ghost = Entity(minos, recipe_id=recipe.id,
                        entity_type=recipe.entity_type,
                        speed=recipe.speed,
                        productivity=recipe.productivity,
-                       extras=recipe.extras)
+                       extras=recipe.extras,
+                       state=state)
 
         # Place ghost minos on selection board for rendering
         for mino in ghost.minos:
@@ -471,11 +479,53 @@ class Orchestrator:
         radius = entity.productivity * PYLON_BASE_RADIUS
         return (cx, cy, radius)
 
+    # ── Assembler recipe assignment ─────────────────────────────
+
+    def assign_assembler_recipe(self, entity: Entity, target_recipe_id: int):
+        """Assign a target recipe to an assembler entity.
+
+        Works on any Entity reference (selected or on board).
+        Creates/replaces the entity's AssemblerState with converted costs.
+        """
+        if entity.entity_type != EntityType.ASSEMBLER:
+            return
+        recipe = self.player_state.recipes.get(target_recipe_id)
+        if recipe is None:
+            return
+        converted = cost_to_cargo_types(recipe.cost, entity.productivity)
+        entity.state = AssemblerState(
+            target_recipe_id=target_recipe_id,
+            remaining_cost=dict(converted),
+            cost_template=converted,
+        )
+
+    def assign_lab_recipe(self, entity: Entity, target_recipe_id: int):
+        """Assign a target recipe for a lab entity to research.
+
+        Works on any Entity reference (selected or on board).
+        Creates/replaces the entity's LabState with the chosen recipe.
+        """
+        if entity.entity_type != EntityType.LAB:
+            return
+        recipe = self.player_state.recipes.get(target_recipe_id)
+        if recipe is None:
+            return
+        self.player_state.ensure_research(target_recipe_id)
+        if entity.state is None:
+            entity.state = LabState(target_recipe_id=target_recipe_id, idle=True)
+        else:
+            entity.state.target_recipe_id = target_recipe_id
+            entity.state.idle = True
+
     # ── Tick control ─────────────────────────────────────────────
 
     def step_tick(self):
         """Advance the simulation by one tick."""
-        tick(self.entity_board)
+        _fired, produced, researched = tick(self.entity_board)
+        for recipe_id in produced:
+            self.player_state.add_to_inventory(recipe_id)
+        for recipe_id in researched:
+            self.player_state.award_research_progress(recipe_id)
 
     # ── Per-frame update ──────────────────────────────────────────
 

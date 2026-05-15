@@ -9,11 +9,13 @@ create_starting_recipes() builds the 7 tier-0 recipes (one per EntityType).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import NamedTuple, Optional
 
 from .entity_type import EntityType
-from .species import Species, ALL_SPECIES
+from .species import Species, ALL_SPECIES, SPECIES_BY_NAME
+from .cargo import CargoType, CARGO_HUES
 from .transform import Transform
 
 
@@ -81,6 +83,40 @@ class Recipe:
     research_threshold: int = 0       # Step 10+
     research_progress: int = 0        # Step 10+
     research_points: int = 0          # Step 10+
+
+
+# ── Species-name → CargoType mapping ────────────────────────────
+
+def _build_species_cargo_map() -> dict[str, CargoType]:
+    """Build a species-name -> CargoType lookup using hue matching."""
+    hue_to_cargo: dict[float, CargoType] = {}
+    for ct, hue in CARGO_HUES.items():
+        if hue is not None:
+            hue_to_cargo[hue] = ct
+    mapping: dict[str, CargoType] = {}
+    for species in ALL_SPECIES:
+        if species.hue in hue_to_cargo:
+            mapping[species.name] = hue_to_cargo[species.hue]
+    return mapping
+
+
+SPECIES_NAME_TO_CARGO: dict[str, CargoType] = _build_species_cargo_map()
+
+
+def cost_to_cargo_types(cost: dict, productivity: float = 1.0) -> dict[int, int]:
+    """Convert a recipe cost dict (string keys) to CargoType-keyed remaining cost.
+
+    Each value is divided by *productivity* and rounded up (ceil).
+    Keys are int(CargoType) for efficient comparison with entity.cargo values.
+    """
+    result: dict[int, int] = {}
+    for key, count in cost.items():
+        if key == "electron":
+            ct = CargoType.ELECTRON
+        else:
+            ct = SPECIES_NAME_TO_CARGO[key]
+        result[int(ct)] = math.ceil(count / productivity)
+    return result
 
 
 # ── Recipe ID provider ──────────────────────────────────────────

@@ -6,15 +6,17 @@ Minos is a Python prototype for an engine that renders and manipulates polyomino
 
 ## Current State
 
-**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, BeltExtras, SplitterExtras, BridgeExtras, CargoType, PlayerState classes in `engine/`. `tick()` function in `engine/tick.py`.
+**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, BeltExtras, SplitterExtras, BridgeExtras, CargoType, PlayerState, AssemblerState, LabState, ResearchState classes in `engine/`. `tick()` function in `engine/tick.py`.
 **Species**: Every Mino has a species (one of 7 tetrominos: I, O, T, S, Z, L, J). Species determines the Mino's shape and color (hue). The Mino constructor accepts either a `Species` object (shape and hue derived from it) or a raw shape array (species=None, random hue — used in tests and for future special minos like research board white-line cells). The 7 species are defined as frozen dataclasses in `engine/species.py` with lookup dicts `SPECIES_BY_NAME` and `SPECIES_BY_ID`.
 **Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering. Each Entity has an optional `recipe_id` linking it to the Recipe it was placed from. Entities also carry tick-related fields: `speed`, `productivity`, `entity_type`, `update_counter`, `update_count`, and `defunct`. When placed from a recipe, these are populated from the Recipe's values. Entities have a `cargo` slot (`CargoType | None`, default None) for carrying resources, and an `extras` slot (e.g. `BeltExtras`) copied from the recipe at placement.
-**Tick driver**: `engine/tick.py` exports `tick(entity_board) -> int` — a two-phase simulation step. Phase 1 iterates entities in ascending ID order: increments `update_counter` by `speed`, fires when counter reaches 1.0 (excess discarded), skips intent computation for defunct entities. Power-gated entities (drill, assembler, lab) also skip intent computation if no footprint cell is within a pylon's radius. Phase 2 applies collected intents. After both phases, `update_count` is incremented for all fired entities and `entity_board.tick_count` advances. The Board Info panel displays the current tick count and a "Step Tick" button for manual advancement.
+**Tick driver**: `engine/tick.py` exports `tick(entity_board) -> (fired_count, produced_recipe_ids, research_recipe_ids)` — a two-phase simulation step. Phase 1 iterates entities in ascending ID order: increments `update_counter` by `speed`, fires when counter reaches 1.0 (excess discarded), skips intent computation for defunct entities. Power-gated entities (drill, assembler, lab) also skip intent computation if no footprint cell is within a pylon's radius. Phase 2 applies collected intents. Post-apply: assembler completion check (finds adjacent idle labs for activation or produces to inventory), then `update_count` is incremented for all fired entities and `entity_board.tick_count` advances. The Board Info panel displays the current tick count and a "Step Tick" button for manual advancement.
 **Cargo + belts (Step 5)**: `CargoType` enum (8 members: RED through ELECTRON) in `engine/cargo.py`. Entities carry `cargo: CargoType | None`. Belt behavior is the first implemented tick behavior: belts with cargo push to their output neighbor; empty belts pull from their input neighbor. Intent types: `PullCargoIntent` and `PushCargoIntent`. Intents resolve via guards (source must still have cargo, target must still be empty). Belt I/O offsets are stored in `BeltExtras` (on Recipe and Entity), rotated to world coordinates at intent time. Cargo is visualized via MINO_STRUCT: a second per-mino float (`cargo_hue`) drives a centered colored dot in the fragment shader. Debug UI in Board Info lets you spawn cargo on selected logistics entities (belts, splitters, bridges).
 **Splitters + bridges (Step 6)**: Splitter behavior (`SplitterExtras`): 1 input, 2 outputs. Round-robin output selection via `update_count % len(output_offsets)`. Does NOT fall through to next output if selected output is blocked. Bridge behavior (`BridgeExtras`): identical to belt pull/push, but with two disconnected mino components. Cargo "teleports" across the gap (emergent from single cargo slot + separated I/O offsets). Intent conflict resolution: Phase 2 groups intents by contested resource (source for pulls, target for pushes), resolves via `contested_entity.update_count % bidder_count` with entity-ID-sorted determinism.
 **Port visualization (Step 6)**: When exactly one entity with I/O ports is selected, colored sentinel diamonds appear at port world positions. Input ports: cyan/teal. Output ports: orange/amber. Implemented via shader uniforms (`port_count`, `ports[8]`), computed per-frame by `Orchestrator._compute_port_cells()`. No ports shown for zero or multiple selections.
 **Ore patches + drills (Step 7)**: Ore is a sparse overlay on MinoBoard (`_ore` dict + `_ore_grid` uint8 array). Ore cells render as desaturated color tints on empty grid cells via a separate `ore_tex` texture in the shader. Drill behavior: if `cargo is None` and footprint covers ore cells, produce one unit (cargo = that ore type). Multiple ore colors cycle via `update_count % len(distinct)` over sorted list. Ore is infinite (never consumed). Debug UI in Board Info lets you paint ore cells by selecting a cargo type and clicking the grid.
 **Pylons + power gating (Step 8)**: Pylons produce ELECTRON into their own cargo slot when empty. Power gating: drills, assemblers, and labs must have at least one footprint cell within a pylon's Euclidean radius disk to compute intents. Radius = `productivity * PYLON_BASE_RADIUS` (default 3.0). Powered cells are precomputed at tick start from all pylons. Pylons themselves are NOT power-gated. Pylon radius overlay: when exactly one pylon is selected, a translucent blue disk is rendered via `pylon_center`/`pylon_radius`/`pylon_active` shader uniforms (same single-selection extra view pattern as port overlay). New intent type: `SelfProduceIntent` (used by both drills and pylons for self-contained cargo production).
+**Assemblers (Step 9)**: Assemblers consume cargo from adjacent entities to fulfill a recipe's cost. `AssemblerState` (mutable dataclass in `entity.py`) tracks `target_recipe_id`, `remaining_cost` (CargoType -> units still needed), and `cost_template` (full cost for reset). Intent: `ConsumeCargoIntent` — assembler scans adjacent entities for cargo matching remaining needs. On completion (all costs zero): checks for adjacent idle labs with matching target recipe. If found, activates the lab (output consumed). Otherwise, recipe goes to player inventory. Assembler recipe assignment via Board Info panel when 1 assembler is selected.
+**Labs & research (Step 10)**: Labs are activated by adjacent assembler completions and produce research progress. `LabState` (mutable dataclass in `entity.py`) tracks `target_recipe_id` and `idle: bool` (True at start). When an assembler completes and an adjacent idle lab matches the recipe, the lab is activated (`idle = False`). On the lab's next tick fire: emits `ProduceResearchIntent`, returns to idle. Research progress is tracked via `ResearchState` (mutable dataclass in `player_state.py`) stored on `PlayerState.research: dict[int, ResearchState]`. Threshold formula: `10 * (tier + 1)`, escalates by 1.5x after each research point earned. Lab recipe assignment via Board Info panel. Recipe window shows research progress bars and point counts.
 **Recipe & inventory**: A `Recipe` (frozen dataclass) is the blueprint for placing an Entity: mino configuration (list of `MinoTemplate`), entity type, tier, speed, productivity. `PlayerState` holds the recipe registry and inventory (recipe_id -> count). 7 starting recipes are created at game start via `create_starting_recipes()`, one per `EntityType`, each with a random tetromino species. The player starts with 5 copies of each recipe.
 **Placement mode**: Click an inventory item to enter placement mode. A ghost entity follows the cursor (rendered via SelectionBoard with white/red conflict tinting). Left-click places (inventory decrements). Right-click or Escape cancels. R/Shift-R rotates the ghost.
 **Selection**: Click to select/deselect entities. Left-drag on empty space for box-select. Left-drag on a selected mino for drag-to-move. Right-click to toggle persistent move mode. R/Shift-R to rotate selection around cursor. X to delete selection (returns recipe-based entities to inventory). Conflict-aware: entities that can't be placed back (overlapping board content) remain selected; selecting an entity that overlaps existing selection is rejected.
@@ -47,24 +49,33 @@ engine/
     entity.py    Entity: wraps a list of Minos with entity ID + recipe_id + tick fields
                  (speed, productivity, entity_type, update_counter, update_count, defunct)
                  + cargo slot (CargoType | None) + extras slot
-                 (BeltExtras | SplitterExtras | BridgeExtras | None).
+                 (BeltExtras | SplitterExtras | BridgeExtras | None)
+                 + state slot (AssemblerState | LabState | None).
+                 AssemblerState: target_recipe_id, remaining_cost, cost_template.
+                 LabState: target_recipe_id, idle.
                  Separate entity_id_provider.
     entity_board.py  EntityBoard: wraps MinoBoard, tracks entity membership (_entities,
                      _mino_to_entity), tick_count. Rollback-safe add() for multi-mino entities.
                      Syncs cargo visuals on add().
-    tick.py      tick(entity_board) -> int: two-phase tick driver. Speed accumulation,
-                 update_counter mechanics. Belt/splitter/bridge/drill/pylon behaviors.
-                 Intent types: PullCargoIntent, PushCargoIntent, SelfProduceIntent.
+    tick.py      tick(entity_board) -> (int, list, list): two-phase tick driver.
+                 Speed accumulation, update_counter mechanics.
+                 Belt/splitter/bridge/drill/pylon/assembler/lab behaviors.
+                 Intent types: PullCargoIntent, PushCargoIntent, SelfProduceIntent,
+                 ConsumeCargoIntent, ProduceResearchIntent.
                  Power gating: _compute_powered_cells(), _is_powered(), PYLON_BASE_RADIUS.
                  _resolve_conflicts groups intents by contested resource (passthrough for
-                 SelfProduceIntent). Offset rotation via _ROT_OFFSETS.
+                 SelfProduceIntent, ProduceResearchIntent). Offset rotation via _ROT_OFFSETS.
+                 Post-apply: assembler completion activates adjacent labs or produces to
+                 inventory.
     recipe.py    Recipe (frozen dataclass): entity blueprint (minos, type, tier, speed,
                  productivity, cost, extras). MinoTemplate NamedTuple (species + local_transform).
                  BeltExtras (input_offset, output_offset), SplitterExtras (input_offset,
                  output_offsets tuple), BridgeExtras (input_offset, output_offset) — all frozen.
                  create_starting_recipes() builds the 7 tier-0 recipes with appropriate extras.
-    player_state.py  PlayerState: recipe registry + inventory (recipe_id -> count).
-                     add_recipe(), consume(), can_place(), add_to_inventory().
+    player_state.py  PlayerState: recipe registry + inventory + research progress.
+                     ResearchState: threshold, progress, points (mutable).
+                     add_recipe(), consume(), can_place(), add_to_inventory(),
+                     ensure_research(), award_research_progress().
 render/
     __init__.py  Exports GridRenderer
     renderer.py  GridRenderer: grid texture, selection grid texture, ore texture, mino SSBO, camera
@@ -85,7 +96,7 @@ testing.py       Engine-level tests (no GPU required)
 
 - **`viewport.py`** (`ViewportWindow`): Owns `viewport_hovered`, `viewport_focused`, `viewport_size`, `viewport_mouse`. Draws the viewport imgui panel. Routes mouse button and scroll events to the orchestrator, gated behind `viewport_hovered`.
 - **`inventory_window.py`** (`InventoryWindow`): Shows placeable recipes grouped by EntityType. Clicking a recipe calls `orchestrator.enter_place_mode(recipe_id)`.
-- **`recipe_window.py`** (`RecipeWindow`): Read-only recipe browser showing name, tier, speed, productivity, species.
+- **`recipe_window.py`** (`RecipeWindow`): Recipe browser showing name, tier, speed, productivity, species, and research progress bars/point counts.
 
 The orchestrator reads viewport state from `self.viewport` (a `ViewportWindow` instance), not from `self.ui`.
 
@@ -161,6 +172,7 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 - `defunct: bool` — if True, entity fires (counter consumed) but skips intent computation.
 - `cargo: CargoType | None` — the cargo this entity is carrying. `None` = empty. Single-unit.
 - `extras` — type-specific data copied from recipe at placement. `BeltExtras` for belts, `SplitterExtras` for splitters, `BridgeExtras` for bridges, `None` for others.
+- `state` — mutable runtime state. `AssemblerState` for assemblers (target recipe, remaining cost, cost template). `LabState` for labs (target recipe, idle flag). `None` for all other types.
 - Currently every entity has exactly one mino (except bridge recipes which have two). Multi-mino entities arrive in later game spec steps.
 - `Entity.release()` returns the entity ID to the pool but does NOT release mino IDs (those are released separately).
 - Entity has no transform of its own — its minos hold their own transforms.
@@ -260,6 +272,11 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 | Conflict resolution via grouping | Group by contested resource, winner = `update_count % N` | Deterministic, fair, no priority bias; backward-compatible with belt chains (group size 1) |
 | Splitter round-robin discipline | No fallthrough on blocked output | Predictable behavior; player can reason about output scheduling |
 | Bridge teleport is emergent | Single cargo slot + separated I/O offsets | No special teleport code needed; reuses belt pull/push pattern |
+| Assembler completion in post-apply | Direct state mutation, not a separate intent phase | Follows existing post-apply pattern; simpler than a third intent phase |
+| Lab activation via assembler | Assembler checks adjacent idle labs on completion | Spec-driven: output consumed by lab instead of going to inventory |
+| Research state on PlayerState | `research: dict[int, ResearchState]` separate from frozen Recipe | Recipe is frozen; research progress is mutable player-level state |
+| Research threshold escalation | `ceil(threshold * 1.5)` after each point | Increasing difficulty per spec; default `10 * (tier + 1)` |
+| Lab productivity simple 1:1 | One assembler completion = one lab activation | All starting recipes have productivity 1.0; TODO for non-1.0 values |
 | Port visualization via uniforms | `port_count` + `ports[8]` vec3 uniforms | Small fixed-size data (max 3 ports for splitter); no new textures needed |
 | Single-selection port overlay | Ports only shown for exactly one selected entity | Avoids visual clutter; same pattern will be used for pylon radius in Step 9 |
 | Cargo visual via MINO_STRUCT | Second float `cargo_hue` in SSBO, rendered as centered dot | No separate overlay pass; leverages existing single-pass shader |
@@ -270,9 +287,8 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 
 ## Future Plans
 
-See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-8 are complete. Upcoming steps:
+See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-10 are complete. Upcoming steps:
 
-- **Steps 9-10**: Assemblers, labs, research progress.
 - **Steps 11-13**: Research engine, challenge generation, recipe minting, defunct handling.
 - **Future**: Extend single-selection extra visuals (ports, pylon radius) to work with multiple selections.
 
@@ -321,3 +337,9 @@ When working on this project:
 37. `SelfProduceIntent` is the intent type for drill and pylon self-production. It passes through conflict resolution uncontested (no grouping). Applied in `_apply_intent` by setting `entity.cargo` directly.
 38. Power gating: `_POWER_GATED_TYPES = {DRILL, ASSEMBLER, LAB}`. At tick start, `_compute_powered_cells()` builds a frozenset of all cells within any pylon's radius disk. Entity fires (update_count increments) even when unpowered — only intent computation is skipped. `PYLON_BASE_RADIUS = 3.0` in `engine/tick.py`.
 39. Pylon centroid is computed from cell-center coords (`x+0.5, y+0.5`). This computation appears in both `tick.py` (`_compute_powered_cells`) and `manager.py` (`_compute_pylon_overlay`). Keep them consistent.
+40. `Entity.state` is `AssemblerState | LabState | None`. Assemblers get `AssemblerState()` at placement, labs get `LabState()`. State is mutable — the tick driver modifies it in place.
+41. Assembler completion logic is in post-apply (not a separate intent phase). It checks adjacent idle labs with matching `target_recipe_id`, activates one via round-robin (`update_count % len`), and consumes the output. If no matching lab is found, the recipe goes to `produced_recipe_ids` for inventory.
+42. `tick()` returns a 3-tuple: `(fired_count, produced_recipe_ids, research_recipe_ids)`. The orchestrator unpacks all three. `produced_recipe_ids` go to inventory, `research_recipe_ids` go to `award_research_progress()`.
+43. Research progress is tracked on `PlayerState.research: dict[int, ResearchState]`, NOT on the frozen Recipe object. The Recipe's `research_threshold/progress/points` fields are inert defaults at 0. Use `player_state.ensure_research(recipe_id)` to get or create the mutable state.
+44. Lab recipe assignment UI follows the same pattern as assembler recipe assignment: Board Info panel shows configuration when exactly 1 lab is selected, with recipe selector buttons calling `orchestrator.assign_lab_recipe()`.
+45. `ProduceResearchIntent` passes through conflict resolution uncontested (same as `SelfProduceIntent`). It's collected into `research_recipe_ids` during `_apply_intent`.

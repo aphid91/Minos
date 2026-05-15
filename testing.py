@@ -6,7 +6,9 @@ Run: python testing.py
 from engine import (Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard,
                     EntityType, Recipe, MinoTemplate, BeltExtras, SplitterExtras,
                     BridgeExtras, create_starting_recipes,
-                    PlayerState, CargoType, CARGO_HUES, tick)
+                    PlayerState, CargoType, CARGO_HUES, tick,
+                    AssemblerState, LabState, cost_to_cargo_types,
+                    SPECIES_NAME_TO_CARGO)
 from engine.mino import id_provider
 from engine.entity import entity_id_provider
 from engine.recipe import reset_recipe_ids
@@ -1690,6 +1692,284 @@ def test_pylon_not_power_gated():
     print("  PASS: test_pylon_not_power_gated")
 
 
+# ── Lab + research tests (Step 10) ─────────────────────────────────
+
+def test_lab_state():
+    """LabState defaults to idle with no target recipe."""
+    state = LabState()
+    assert state.target_recipe_id is None
+    assert state.idle is True
+    state.target_recipe_id = 42
+    state.idle = False
+    assert state.target_recipe_id == 42
+    assert not state.idle
+    print("  PASS: test_lab_state")
+
+
+def test_research_state():
+    """ResearchState tracks progress and awards points with threshold escalation."""
+    from engine.player_state import ResearchState
+    reset_recipe_ids()
+    ps = PlayerState()
+    recipes = create_starting_recipes()
+    for r in recipes:
+        ps.add_recipe(r, starting_count=5)
+
+    recipe = recipes[0]  # tier 0
+    rs = ps.ensure_research(recipe.id)
+    assert rs.threshold == 10, f"Expected threshold 10, got {rs.threshold}"  # 10 * (0 + 1)
+    assert rs.progress == 0
+    assert rs.points == 0
+
+    # Award 9 progress units: no point yet
+    for _ in range(9):
+        awarded = ps.award_research_progress(recipe.id)
+        assert not awarded
+    assert rs.progress == 9
+    assert rs.points == 0
+
+    # 10th unit awards a point and resets progress
+    awarded = ps.award_research_progress(recipe.id)
+    assert awarded
+    assert rs.points == 1
+    assert rs.progress == 0
+    assert rs.threshold == 15, f"Expected threshold 15, got {rs.threshold}"  # ceil(10 * 1.5)
+
+    print("  PASS: test_research_state")
+
+
+def test_assembler_activates_lab():
+    """Assembler completion activates an adjacent idle lab with matching recipe."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+
+    # Pylon for power
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 3, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    # Assembler at (5, 5) with a recipe that costs 1 RED
+    m_a = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    asm = Entity([m_a], entity_type=EntityType.ASSEMBLER, speed=1.0,
+                 state=AssemblerState(
+                     target_recipe_id=99,
+                     remaining_cost={int(CargoType.RED): 1},
+                     cost_template={int(CargoType.RED): 1},
+                 ))
+    assert eb.add(asm)
+
+    # Lab at (6, 5) — adjacent to assembler — researching recipe 99
+    m_l = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
+    lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
+                 state=LabState(target_recipe_id=99, idle=True))
+    assert eb.add(lab)
+
+    # Source with RED cargo at (4, 5) — adjacent to assembler
+    m_s = Mino(np.array([[0, 0]]), Transform(4, 5, 0))
+    source = Entity([m_s], entity_type=EntityType.BELT, speed=0.0,
+                    cargo=CargoType.RED)
+    assert eb.add(source)
+
+    # Tick 1: assembler consumes RED from source -> cost all zero -> completion
+    # Adjacent lab with matching recipe -> lab activated, nothing goes to inventory
+    _fired, produced, researched = tick(eb)
+    assert len(produced) == 0, "Output should go to lab, not inventory"
+    assert not lab.state.idle, "Lab should be activated"
+
+    # Tick 2: lab fires, emits ProduceResearchIntent, goes back to idle
+    _fired, produced, researched = tick(eb)
+    assert lab.state.idle, "Lab should return to idle after producing research"
+    assert len(researched) == 1
+    assert researched[0] == 99
+
+    print("  PASS: test_assembler_activates_lab")
+
+
+def test_assembler_no_lab_produces_to_inventory():
+    """Assembler completion without adjacent lab produces to inventory as before."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+
+    # Pylon for power
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 3, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    # Assembler at (5, 5)
+    m_a = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    asm = Entity([m_a], entity_type=EntityType.ASSEMBLER, speed=1.0,
+                 state=AssemblerState(
+                     target_recipe_id=99,
+                     remaining_cost={int(CargoType.RED): 1},
+                     cost_template={int(CargoType.RED): 1},
+                 ))
+    assert eb.add(asm)
+
+    # Source with RED cargo adjacent
+    m_s = Mino(np.array([[0, 0]]), Transform(4, 5, 0))
+    source = Entity([m_s], entity_type=EntityType.BELT, speed=0.0,
+                    cargo=CargoType.RED)
+    assert eb.add(source)
+
+    _fired, produced, researched = tick(eb)
+    assert len(produced) == 1
+    assert produced[0] == 99
+    assert len(researched) == 0
+
+    print("  PASS: test_assembler_no_lab_produces_to_inventory")
+
+
+def test_lab_no_recipe_does_nothing():
+    """Lab with no target recipe emits no intent."""
+    eb, _ = fresh_entity_env()
+
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 3, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    m_l = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
+                 state=LabState(target_recipe_id=None, idle=False))
+    assert eb.add(lab)
+
+    _fired, produced, researched = tick(eb)
+    assert len(researched) == 0
+
+    print("  PASS: test_lab_no_recipe_does_nothing")
+
+
+def test_lab_idle_does_nothing():
+    """Idle lab with target recipe emits no intent until activated."""
+    eb, _ = fresh_entity_env()
+
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 3, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    m_l = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
+                 state=LabState(target_recipe_id=42, idle=True))
+    assert eb.add(lab)
+
+    _fired, produced, researched = tick(eb)
+    assert len(researched) == 0
+    assert lab.state.idle, "Lab should remain idle"
+
+    print("  PASS: test_lab_idle_does_nothing")
+
+
+def test_lab_mismatched_recipe_not_activated():
+    """Assembler completion does not activate lab with different target recipe."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+
+    # Pylon for power
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 3, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    # Assembler producing recipe 99
+    m_a = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    asm = Entity([m_a], entity_type=EntityType.ASSEMBLER, speed=1.0,
+                 state=AssemblerState(
+                     target_recipe_id=99,
+                     remaining_cost={int(CargoType.RED): 1},
+                     cost_template={int(CargoType.RED): 1},
+                 ))
+    assert eb.add(asm)
+
+    # Lab researching DIFFERENT recipe (42)
+    m_l = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
+    lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
+                 state=LabState(target_recipe_id=42, idle=True))
+    assert eb.add(lab)
+
+    # Source with RED cargo
+    m_s = Mino(np.array([[0, 0]]), Transform(4, 5, 0))
+    source = Entity([m_s], entity_type=EntityType.BELT, speed=0.0,
+                    cargo=CargoType.RED)
+    assert eb.add(source)
+
+    _fired, produced, researched = tick(eb)
+    # Lab recipe doesn't match -> output goes to inventory
+    assert len(produced) == 1
+    assert produced[0] == 99
+    assert lab.state.idle, "Lab should NOT be activated (recipe mismatch)"
+
+    print("  PASS: test_lab_mismatched_recipe_not_activated")
+
+
+def test_full_research_chain():
+    """Acceptance: production chain feeds assembler -> lab -> research points accrue."""
+    eb, _ = fresh_entity_env()
+    reset_recipe_ids()
+
+    ps = PlayerState()
+    recipes = create_starting_recipes()
+    for r in recipes:
+        ps.add_recipe(r, starting_count=5)
+
+    target_recipe = recipes[0]
+    ps.ensure_research(target_recipe.id)
+
+    # Pylon at (5, 3) powers everything
+    m_p = Mino(np.array([[0, 0]]), Transform(5, 3, 0))
+    pylon = Entity([m_p], entity_type=EntityType.PYLON, speed=1.0)
+    assert eb.add(pylon)
+
+    # Assembler at (5, 5) targeting recipe 0, costs 1 RED
+    m_a = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
+    asm = Entity([m_a], entity_type=EntityType.ASSEMBLER, speed=1.0,
+                 state=AssemblerState(
+                     target_recipe_id=target_recipe.id,
+                     remaining_cost={int(CargoType.RED): 1},
+                     cost_template={int(CargoType.RED): 1},
+                 ))
+    assert eb.add(asm)
+
+    # Lab at (6, 5) researching same recipe
+    m_l = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
+    lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
+                 state=LabState(target_recipe_id=target_recipe.id, idle=True))
+    assert eb.add(lab)
+
+    rs = ps.research[target_recipe.id]
+    total_research = 0
+
+    # Run 3 production cycles
+    for cycle in range(3):
+        # Place RED cargo adjacent to assembler each cycle
+        src_mino = Mino(np.array([[0, 0]]), Transform(4, 5, 0))
+        src_entity = Entity([src_mino], entity_type=EntityType.BELT, speed=0.0,
+                            cargo=CargoType.RED)
+        assert eb.add(src_entity), f"Source placement failed on cycle {cycle}"
+
+        # Tick: assembler consumes, activates lab
+        _fired, produced, researched = tick(eb)
+        for rid in produced:
+            ps.add_to_inventory(rid)
+        for rid in researched:
+            ps.award_research_progress(rid)
+
+        # Tick: lab fires, produces research
+        _fired, produced, researched = tick(eb)
+        for rid in produced:
+            ps.add_to_inventory(rid)
+        for rid in researched:
+            ps.award_research_progress(rid)
+            total_research += 1
+
+        # Clean up source entity
+        eb.remove(src_entity.id)
+        src_mino.release()
+        src_entity.release()
+
+    assert total_research == 3, f"Expected 3 research events, got {total_research}"
+    assert rs.progress == 3, f"Expected progress 3, got {rs.progress}"
+
+    print("  PASS: test_full_research_chain")
+
+
 # ── Runner ─────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -1777,4 +2057,14 @@ if __name__ == "__main__":
     test_drill_powered_produces()
     test_drill_outside_radius_no_produce()
     test_pylon_not_power_gated()
+    print()
+    print("Running lab + research tests (Step 10)...")
+    test_lab_state()
+    test_research_state()
+    test_assembler_activates_lab()
+    test_assembler_no_lab_produces_to_inventory()
+    test_lab_no_recipe_does_nothing()
+    test_lab_idle_does_nothing()
+    test_lab_mismatched_recipe_not_activated()
+    test_full_research_chain()
     print("\nAll tests passed!")
