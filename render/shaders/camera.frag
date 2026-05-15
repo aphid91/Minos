@@ -13,6 +13,8 @@ uniform vec3 ports[8];        // (x, y, type) per port; type: 0=input, 1=output
 uniform vec2 pylon_center;   // pylon centroid in cell-space (fractional)
 uniform float pylon_radius;  // pylon radius in cell units
 uniform int pylon_active;    // 0 = inactive, 1 = show radius overlay
+uniform int demand_count;    // 0..32: active demand indicators (research board)
+uniform vec3 demands[32];   // (frac_x, frac_y, hue) per demand indicator
 
 // MINO_STRUCT
 struct Mino {
@@ -196,6 +198,20 @@ void main() {
             }
             vec3 tint = vec3(0.2, 0.6, 1.0);  // blue tint for power
             fragColor.rgb = mix(fragColor.rgb, tint, alpha);
+        }
+    }
+
+    // ── Demand indicators (research board) ─────────────────────
+    // Each demand is a small colored circle at a sub-cell position.
+    // Color = demanded species hue. Position pre-computed on CPU.
+    for (int i = 0; i < demand_count; i++) {
+        vec2 demand_pos = demands[i].xy;   // fractional cell-space position
+        float demand_hue = demands[i].z;
+        vec2 frag_cell = canvas_uv * vec2(size);
+        float dist = distance(frag_cell, demand_pos);
+        if (dist < 0.12) {
+            vec3 demand_color = hsv2rgb(vec3(demand_hue, 0.9, 1.0));
+            fragColor = vec4(demand_color, 1.0);
         }
     }
 }

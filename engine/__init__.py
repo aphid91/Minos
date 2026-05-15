@@ -12,3 +12,7 @@ from .recipe import (Recipe, MinoTemplate, BeltExtras, SplitterExtras,
                      cost_to_cargo_types, SPECIES_NAME_TO_CARGO)
 from .player_state import PlayerState, ResearchState
 from .tick import tick, PYLON_BASE_RADIUS
+from .challenge import (Challenge, make_challenge, demand_status,
+                        is_mino_satisfied, is_challenge_solved,
+                        compute_all_demands)
+from .test_challenges import ALL_TEST_CHALLENGES

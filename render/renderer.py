@@ -48,9 +48,44 @@ class GridRenderer:
         # Camera owns the render target framebuffer
         self.camera = Camera(ctx, viewport_size)
 
+    def rebind(self, board: MinoBoard, selection: SelectionBoard):
+        """Swap to a different board and selection board.
+
+        Recreates grid textures if dimensions changed.  Forces all dirty
+        flags so the next render() uploads everything.
+        """
+        old_size = (self.board.width, self.board.height)
+        new_size = (board.width, board.height)
+
+        self.board = board
+        self.selection = selection
+
+        if old_size != new_size:
+            self.grid_texture.release()
+            self.selection_grid_texture.release()
+            self.ore_texture.release()
+
+            self.grid_texture = self.ctx.texture(
+                size=new_size, components=1, dtype='u4')
+            self.grid_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+
+            self.selection_grid_texture = self.ctx.texture(
+                size=new_size, components=1, dtype='u4')
+            self.selection_grid_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+
+            self.ore_texture = self.ctx.texture(
+                size=new_size, components=1, dtype='u1')
+            self.ore_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+
+        # Force full re-upload on next render
+        board._grid_dirty = True
+        board._mino_data_dirty = True
+        board._ore_dirty = True
+        selection._grid_dirty = True
+
     def render(self, selection_box=(0.0, 0.0, 0.0, 0.0),
                input_ports=None, output_ports=None,
-               pylon_overlay=None):
+               pylon_overlay=None, demand_indicators=None):
         """Upload dirty data and render the grid through the camera."""
         # Upload grid if dirty
         if self.board._grid_dirty:
@@ -78,7 +113,8 @@ class GridRenderer:
                                 selection_box=selection_box,
                                 input_ports=input_ports or [],
                                 output_ports=output_ports or [],
-                                pylon_overlay=pylon_overlay)
+                                pylon_overlay=pylon_overlay,
+                                demand_indicators=demand_indicators or [])
 
     def reload(self):
         """Hot-reload shaders."""

@@ -12,6 +12,9 @@ from imgui_bundle.python_backends import glfw_backend
 
 from engine.cargo import CargoType
 from engine.entity_type import EntityType
+from engine.species import SPECIES_BY_ID
+from engine.challenge import is_challenge_solved
+from engine.test_challenges import ALL_TEST_CHALLENGES
 
 
 class UIBase:
@@ -126,143 +129,212 @@ class UIBase:
 
         # ── Board Info panel ──────────────────────────────────────
         imgui.begin("Board Info")
-        if self.board:
-            imgui.text(f"Board: {self.board.width} x {self.board.height}")
-            imgui.text(f"Minos placed: {len(self.board._minos)}")
+        if self.orchestrator:
+            orch = self.orchestrator
+            board = orch.board
+
+            # ── Mode switch buttons ──────────────────────────────
+            if orch.board_mode == "game":
+                if imgui.button("Switch to Research"):
+                    _name, factory = ALL_TEST_CHALLENGES[0]
+                    orch.switch_to_research(factory())
+            else:
+                if imgui.button("Switch to Game"):
+                    orch.switch_to_game()
             imgui.separator()
-            for mino_id, mino in self.board._minos.items():
-                neighbs = self.board.get_neighbs(mino_id)
+
+            # ── Board stats ──────────────────────────────────────
+            imgui.text(f"Board: {board.width} x {board.height}")
+            imgui.text(f"Minos placed: {len(board._minos)}")
+            imgui.separator()
+            for mino_id, mino in board._minos.items():
+                neighbs = board.get_neighbs(mino_id)
                 imgui.text(f"  Mino {mino_id}: {len(mino.shape)} cells, "
                            f"{len(neighbs)} neighbors")
+
+            if orch.board_mode == "game":
+                self._draw_game_panels(orch)
+            else:
+                self._draw_research_panels(orch)
+
         else:
             imgui.text("No board loaded.")
+        imgui.end()
+
+        # ── Inventory and Recipe panels (game mode only) ─────────
+        if self.orchestrator and self.orchestrator.board_mode == "game":
+            if self.inventory_window:
+                self.inventory_window.frame()
+            if self.recipe_window:
+                self.recipe_window.frame()
+
+        self._end_frame()
+
+    def _draw_game_panels(self, orch):
+        """Draw game-mode-specific UI within the Board Info panel."""
         # ── Tick controls (Step 4) ──────────────────────────────
-        if self.orchestrator:
-            imgui.separator()
-            eb = self.orchestrator.entity_board
-            imgui.text(f"Tick: {eb.tick_count}")
-            imgui.text(f"Entities: {len(eb._entities)}")
-            if imgui.button("Step Tick"):
-                self.orchestrator.step_tick()
+        imgui.separator()
+        eb = orch.entity_board
+        imgui.text(f"Tick: {eb.tick_count}")
+        imgui.text(f"Entities: {len(eb._entities)}")
+        if imgui.button("Step Tick"):
+            orch.step_tick()
+        if imgui.button("Play/Pause"):
+            orch.paused = not orch.paused
 
-            # ── Debug: Spawn Cargo (Step 5+) ─────────────────────
-            selected = self.orchestrator._selected_entities
-            _logistics = {EntityType.BELT, EntityType.SPLITTER, EntityType.BRIDGE}
-            empty_logistics = [e for e in selected.values()
-                               if e.entity_type in _logistics
-                               and e.cargo is None]
-            if empty_logistics:
-                imgui.separator()
-                imgui.text("Spawn Cargo (debug)")
-                for ct in CargoType:
-                    if imgui.button(f"{ct.name}##{ct.value}"):
-                        empty_logistics[0].cargo = ct
-                        break
-                    imgui.same_line()
-                imgui.new_line()
-
-            # ── Debug: Place Ore (Step 7) ─────────────────────────
+        # ── Debug: Spawn Cargo (Step 5+) ─────────────────────
+        selected = orch._selected_entities
+        _logistics = {EntityType.BELT, EntityType.SPLITTER, EntityType.BRIDGE}
+        empty_logistics = [e for e in selected.values()
+                           if e.entity_type in _logistics
+                           and e.cargo is None]
+        if empty_logistics:
             imgui.separator()
-            imgui.text("Place Ore (debug)")
-            orch = self.orchestrator
-            current_ore = orch._ore_place_type
+            imgui.text("Spawn Cargo (debug)")
             for ct in CargoType:
-                if ct == CargoType.ELECTRON:
-                    continue
-                is_active = (current_ore == ct)
-                label = f"{'[' if is_active else ''}{ct.name}{']' if is_active else ''}##{ct.value}_ore"
-                if imgui.button(label):
-                    orch._ore_place_type = None if is_active else ct
+                if imgui.button(f"{ct.name}##{ct.value}"):
+                    empty_logistics[0].cargo = ct
                     break
                 imgui.same_line()
             imgui.new_line()
-            if current_ore is not None:
-                imgui.text(f"Click grid to place {current_ore.name} ore")
-                if imgui.button("Cancel Ore##cancel_ore"):
-                    orch._ore_place_type = None
 
-            # ── Assembler configuration (Step 9) ──────────────────
-            selected = self.orchestrator._selected_entities
-            assemblers = [e for e in selected.values()
-                          if e.entity_type == EntityType.ASSEMBLER]
-            if len(assemblers) == 1:
-                asm = assemblers[0]
-                imgui.separator()
-                imgui.text("Assembler Configuration")
+        # ── Debug: Place Ore (Step 7) ─────────────────────────
+        imgui.separator()
+        imgui.text("Place Ore (debug)")
+        current_ore = orch._ore_place_type
+        for ct in CargoType:
+            if ct == CargoType.ELECTRON:
+                continue
+            is_active = (current_ore == ct)
+            label = f"{'[' if is_active else ''}{ct.name}{']' if is_active else ''}##{ct.value}_ore"
+            if imgui.button(label):
+                orch._ore_place_type = None if is_active else ct
+                break
+            imgui.same_line()
+        imgui.new_line()
+        if current_ore is not None:
+            imgui.text(f"Click grid to place {current_ore.name} ore")
+            if imgui.button("Cancel Ore##cancel_ore"):
+                orch._ore_place_type = None
 
-                # Show current assignment and remaining cost
-                if asm.state and asm.state.target_recipe_id is not None:
-                    target = self.orchestrator.player_state.recipes.get(
-                        asm.state.target_recipe_id)
-                    if target:
-                        imgui.text(f"Producing: {target.name}")
-                        for ct_val, count in sorted(asm.state.remaining_cost.items()):
-                            if count > 0:
-                                imgui.text(f"  {CargoType(ct_val).name}: {count}")
-                    else:
-                        imgui.text("Producing: (unknown recipe)")
+        # ── Assembler configuration (Step 9) ──────────────────
+        selected = orch._selected_entities
+        assemblers = [e for e in selected.values()
+                      if e.entity_type == EntityType.ASSEMBLER]
+        if len(assemblers) == 1:
+            asm = assemblers[0]
+            imgui.separator()
+            imgui.text("Assembler Configuration")
+
+            if asm.state and asm.state.target_recipe_id is not None:
+                target = orch.player_state.recipes.get(
+                    asm.state.target_recipe_id)
+                if target:
+                    imgui.text(f"Producing: {target.name}")
+                    for ct_val, count in sorted(asm.state.remaining_cost.items()):
+                        if count > 0:
+                            imgui.text(f"  {CargoType(ct_val).name}: {count}")
                 else:
-                    imgui.text("No recipe assigned")
+                    imgui.text("Producing: (unknown recipe)")
+            else:
+                imgui.text("No recipe assigned")
 
-                # Recipe selector
-                imgui.text("Assign recipe:")
-                for recipe in self.orchestrator.player_state.recipes.values():
-                    label = f"{recipe.name} (T{recipe.tier})##{recipe.id}_asm"
-                    if imgui.button(label):
-                        self.orchestrator.assign_assembler_recipe(asm, recipe.id)
-                    imgui.same_line()
-                imgui.new_line()
+            imgui.text("Assign recipe:")
+            for recipe in orch.player_state.recipes.values():
+                label = f"{recipe.name} (T{recipe.tier})##{recipe.id}_asm"
+                if imgui.button(label):
+                    orch.assign_assembler_recipe(asm, recipe.id)
+                imgui.same_line()
+            imgui.new_line()
 
-            # ── Lab configuration (Step 10) ──────────────────
-            labs = [e for e in selected.values()
-                    if e.entity_type == EntityType.LAB]
-            if len(labs) == 1:
-                lab = labs[0]
-                imgui.separator()
-                imgui.text("Lab Configuration")
+        # ── Lab configuration (Step 10) ──────────────────
+        labs = [e for e in selected.values()
+                if e.entity_type == EntityType.LAB]
+        if len(labs) == 1:
+            lab = labs[0]
+            imgui.separator()
+            imgui.text("Lab Configuration")
 
-                # Show current assignment and status
-                if lab.state and lab.state.target_recipe_id is not None:
-                    target = self.orchestrator.player_state.recipes.get(
+            if lab.state and lab.state.target_recipe_id is not None:
+                target = orch.player_state.recipes.get(
+                    lab.state.target_recipe_id)
+                if target:
+                    imgui.text(f"Researching: {target.name}")
+                    status = "Idle" if lab.state.idle else "Active"
+                    imgui.text(f"Status: {status}")
+
+                    rs = orch.player_state.research.get(
                         lab.state.target_recipe_id)
-                    if target:
-                        imgui.text(f"Researching: {target.name}")
-                        status = "Idle" if lab.state.idle else "Active"
-                        imgui.text(f"Status: {status}")
-
-                        # Show research progress
-                        rs = self.orchestrator.player_state.research.get(
-                            lab.state.target_recipe_id)
-                        if rs:
-                            fraction = rs.progress / rs.threshold if rs.threshold > 0 else 0.0
-                            imgui.progress_bar(fraction,
-                                imgui.ImVec2(-1, 0),
-                                f"{rs.progress}/{rs.threshold}")
-                            imgui.text(f"Research Points: {rs.points}")
-                    else:
-                        imgui.text("Researching: (unknown recipe)")
+                    if rs:
+                        fraction = rs.progress / rs.threshold if rs.threshold > 0 else 0.0
+                        imgui.progress_bar(fraction,
+                            imgui.ImVec2(-1, 0),
+                            f"{rs.progress}/{rs.threshold}")
+                        imgui.text(f"Research Points: {rs.points}")
                 else:
-                    imgui.text("No recipe assigned")
+                    imgui.text("Researching: (unknown recipe)")
+            else:
+                imgui.text("No recipe assigned")
 
-                # Recipe selector
-                imgui.text("Assign recipe:")
-                for recipe in self.orchestrator.player_state.recipes.values():
-                    label = f"{recipe.name} (T{recipe.tier})##{recipe.id}_lab"
-                    if imgui.button(label):
-                        self.orchestrator.assign_lab_recipe(lab, recipe.id)
-                    imgui.same_line()
-                imgui.new_line()
-        imgui.end()
+            imgui.text("Assign recipe:")
+            for recipe in orch.player_state.recipes.values():
+                label = f"{recipe.name} (T{recipe.tier})##{recipe.id}_lab"
+                if imgui.button(label):
+                    orch.assign_lab_recipe(lab, recipe.id)
+                imgui.same_line()
+            imgui.new_line()
 
-        # ── Inventory panel ──────────────────────────────────────
-        if self.inventory_window:
-            self.inventory_window.frame()
+    def _draw_research_panels(self, orch):
+        """Draw research-mode-specific UI within the Board Info panel."""
+        imgui.separator()
+        imgui.text("Research Mode")
 
-        # ── Recipe panel ─────────────────────────────────────────
-        if self.recipe_window:
-            self.recipe_window.frame()
+        # ── Challenge selector ───────────────────────────────
+        imgui.text("Test Challenges:")
+        for name, factory in ALL_TEST_CHALLENGES:
+            if imgui.button(f"{name}##challenge"):
+                orch.clear_research_board()
+                orch._active_challenge = factory()
+            imgui.same_line()
+        imgui.new_line()
 
-        self._end_frame()
+        # ── Active challenge info ────────────────────────────
+        challenge = orch._active_challenge
+        if challenge is not None:
+            imgui.separator()
+            imgui.text("Constraints:")
+            for src_id, demands in challenge.constraints.items():
+                src = SPECIES_BY_ID.get(src_id)
+                src_name = src.name if src else "?"
+                for tgt_id, count in demands.items():
+                    tgt = SPECIES_BY_ID.get(tgt_id)
+                    tgt_name = tgt.name if tgt else "?"
+                    imgui.text(f"  {src_name} needs {count}x {tgt_name}")
+
+            # ── Solved status ────────────────────────────────
+            board = orch.board
+            if len(board._minos) > 0:
+                if is_challenge_solved(challenge, board):
+                    imgui.text_colored(imgui.ImVec4(0, 1, 0, 1), "SOLVED!")
+                else:
+                    imgui.text_colored(imgui.ImVec4(1, 0.5, 0, 1), "Not yet solved")
+
+            # ── Species palette ──────────────────────────────
+            imgui.separator()
+            imgui.text("Palette:")
+            for species_id in sorted(challenge.palette_species):
+                species = SPECIES_BY_ID.get(species_id)
+                if species is None:
+                    continue
+                if imgui.button(f"{species.name}##{species.id}_palette"):
+                    orch.enter_research_place_mode(species)
+                imgui.same_line()
+            imgui.new_line()
+
+            # ── Clear board button ───────────────────────────
+            imgui.separator()
+            if imgui.button("Clear Board"):
+                orch.clear_research_board()
 
     # ── Cleanup ───────────────────────────────────────────────────
 

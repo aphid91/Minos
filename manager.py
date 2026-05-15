@@ -6,9 +6,13 @@ from recipe_window import RecipeWindow
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
                     PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
                     EntityType, create_starting_recipes, tick,
-                    AssemblerState, LabState, cost_to_cargo_types)
+                    AssemblerState, LabState, cost_to_cargo_types,
+                    Species, SPECIES_BY_ID, compute_all_demands)
+from engine.challenge import Challenge
 from engine.tick import _world_offset, PYLON_BASE_RADIUS
 from render import GridRenderer
+
+RESEARCH_BOARD_SIZE = 32
 
 CLICK_DRAG_THRESHOLD_PX = 4
 
@@ -34,6 +38,7 @@ class Orchestrator:
         self.drag_rect: tuple[int, int, int, int] | None = None
         self.drag_move: bool = False          # True when move mode entered via left-drag
         self.down_on_selected: bool = False   # True when left-mouse-down hit a selected mino
+        self.paused = False
 
         # Placement mode state
         self._place_recipe_id: int | None = None
@@ -46,6 +51,29 @@ class Orchestrator:
         self.player_state = PlayerState()
         for recipe in create_starting_recipes():
             self.player_state.add_recipe(recipe, starting_count=5)
+
+        # ── Board mode: "game" or "research" ─────────────────────
+        self.board_mode: str = "game"
+
+        # Game board stack (aliases to the main board instances)
+        self._game_board = mino_board
+        self._game_entity_board = self.entity_board
+        self._game_selection = self.selection
+
+        # Research board stack (separate, smaller)
+        self._research_mino_board = MinoBoard(RESEARCH_BOARD_SIZE, RESEARCH_BOARD_SIZE)
+        self._research_entity_board = EntityBoard(self._research_mino_board)
+        self._research_selection = SelectionBoard(RESEARCH_BOARD_SIZE, RESEARCH_BOARD_SIZE)
+
+        # Active challenge (None when no challenge is loaded)
+        self._active_challenge: Challenge | None = None
+
+        # Research placement: which species is being placed
+        self._research_place_species: Species | None = None
+
+        # Camera state saved per board mode
+        self._game_camera_state: tuple[float, float, float] = (0.5, 0.5, 1.0)
+        self._research_camera_state: tuple[float, float, float] = (0.5, 0.5, 2.0)
 
         # Renderer
         w, h = glfw.get_framebuffer_size(window)
@@ -294,7 +322,7 @@ class Orchestrator:
     def _delete_selection(self):
         """Delete all selected entities, returning recipe-based ones to inventory."""
         for entity in self._selected_entities.values():
-            if entity.recipe_id is not None:
+            if self.board_mode == "game" and entity.recipe_id is not None:
                 self.player_state.add_to_inventory(entity.recipe_id)
             for mino in entity.minos:
                 mino.release()
@@ -372,9 +400,11 @@ class Orchestrator:
 
         # Try to add to entity board
         if self.entity_board.add(ghost):
-            self.player_state.consume(self._place_recipe_id)
+            if self.board_mode == "game" and self._place_recipe_id is not None:
+                self.player_state.consume(self._place_recipe_id)
             self._place_entity = None
             self._place_recipe_id = None
+            self._research_place_species = None
             self.last_mouse_cell = None
             self.mode = "select"
         else:
@@ -391,6 +421,7 @@ class Orchestrator:
         ghost.release()
         self._place_entity = None
         self._place_recipe_id = None
+        self._research_place_species = None
         self.last_mouse_cell = None
         self.mode = "select"
 
@@ -517,6 +548,158 @@ class Orchestrator:
             entity.state.target_recipe_id = target_recipe_id
             entity.state.idle = True
 
+    # ── Board mode switching (game ↔ research) ──────────────────
+
+    def switch_to_research(self, challenge: Challenge | None = None):
+        """Switch to the research board."""
+        # Clean up interaction state on the current board
+        if self._selected_entities:
+            self._deselect_all()
+        if self.mode == "place":
+            self._place_cancel()
+        if self.mode == "move":
+            self._exit_move_mode()
+
+        # Save game camera state
+        cam = self.renderer.camera
+        self._game_camera_state = (cam.center_x, cam.center_y, cam.zoom)
+
+        self.board_mode = "research"
+        self._active_challenge = challenge
+
+        # Swap active board references to the research stack
+        self.board = self._research_mino_board
+        self.entity_board = self._research_entity_board
+        self.selection = self._research_selection
+
+        # Re-bind renderer to the research board
+        self.renderer.rebind(self.board, self.selection)
+
+        # Reset interaction state
+        self.mode = "select"
+        self._selected_entities.clear()
+        self._ore_place_type = None
+
+        # Restore research camera state
+        cam.center_x, cam.center_y, cam.zoom = self._research_camera_state
+
+    def switch_to_game(self):
+        """Switch back to the game board."""
+        if self._selected_entities:
+            self._deselect_all()
+        if self.mode == "place":
+            self._place_cancel()
+        if self.mode == "move":
+            self._exit_move_mode()
+
+        # Save research camera state
+        cam = self.renderer.camera
+        self._research_camera_state = (cam.center_x, cam.center_y, cam.zoom)
+
+        self.board_mode = "game"
+
+        # Restore game board references
+        self.board = self._game_board
+        self.entity_board = self._game_entity_board
+        self.selection = self._game_selection
+
+        # Re-bind renderer to the game board
+        self.renderer.rebind(self.board, self.selection)
+
+        # Reset interaction state
+        self.mode = "select"
+        self._selected_entities.clear()
+
+        # Restore game camera state
+        cam.center_x, cam.center_y, cam.zoom = self._game_camera_state
+
+    def enter_research_place_mode(self, species: Species):
+        """Enter placement mode for a single mino of the given species on the research board."""
+        if self.board_mode != "research":
+            return
+
+        # Clean up any existing state
+        if self.mode == "place":
+            self._place_cancel()
+        if self._selected_entities:
+            self._deselect_all()
+        if self.mode == "move":
+            self._exit_move_mode()
+
+        vp_mouse = self.viewport.viewport_mouse
+        cx, cy = self._screen_to_grid(vp_mouse)
+
+        # Create a single-mino entity (no recipe, no entity_type)
+        mino = Mino(species, Transform(cx, cy, 0))
+        ghost = Entity([mino])
+
+        # Place ghost on selection board for rendering
+        self.selection.add(mino)
+
+        self._place_entity = ghost
+        self._place_recipe_id = None
+        self._research_place_species = species
+        self.last_mouse_cell = (cx, cy)
+        self.mode = "place"
+
+    def clear_research_board(self):
+        """Remove all entities and minos from the research board."""
+        # Deselect first if we're on the research board
+        if self.board_mode == "research":
+            if self._selected_entities:
+                self._deselect_all()
+            if self.mode == "place":
+                self._place_cancel()
+        # Remove all entities
+        for entity_id in list(self._research_entity_board._entities.keys()):
+            entity = self._research_entity_board.remove(entity_id)
+            if entity:
+                for mino in entity.minos:
+                    mino.release()
+                entity.release()
+
+    # ── Demand indicators (research board) ────────────────────
+
+    def _compute_demand_indicators(self) -> list[tuple[float, float, float]]:
+        """Compute demand indicator data for the shader.
+
+        Returns list of (frac_x, frac_y, hue) where frac_x/frac_y are
+        fractional cell-space positions (cell_x + sub_offset).
+        """
+        if self._active_challenge is None:
+            return []
+
+        all_demands = compute_all_demands(self._active_challenge, self.board)
+        indicators: list[tuple[float, float, float]] = []
+
+        # Sub-cell offsets for up to 4 demand indicators per cell
+        OFFSETS = [(0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)]
+
+        for mino_id, status in all_demands:
+            mino = self.board._minos.get(mino_id)
+            if mino is None:
+                continue
+            cells = mino.world_cells()
+            if len(cells) == 0:
+                continue
+
+            # Distribute demand dots across the mino's cells
+            demand_items = [(sid, cnt) for sid, cnt in status.items() if cnt > 0]
+            for i, (species_id, _count) in enumerate(demand_items):
+                sp = SPECIES_BY_ID.get(species_id)
+                if sp is None:
+                    continue
+                # Pick which cell and which sub-offset
+                cell_idx = i // len(OFFSETS)
+                off_idx = i % len(OFFSETS)
+                if cell_idx >= len(cells):
+                    cell_idx = len(cells) - 1
+                cx, cy = cells[cell_idx]
+                off_x, off_y = OFFSETS[off_idx]
+                indicators.append((float(cx) + off_x, float(cy) + off_y, sp.hue))
+
+        return indicators
+
     # ── Tick control ─────────────────────────────────────────────
 
     def step_tick(self):
@@ -589,6 +772,10 @@ class Orchestrator:
             self.last_mouse_cell = current_cell
 
     def frame(self, dt):
+        # Tick only in game mode
+        if self.board_mode == "game" and not self.paused:
+            self.step_tick()
+
         # Camera input handling
         viewport_focused = self.viewport.viewport_focused
         viewport_size = self.viewport.viewport_size
@@ -620,11 +807,17 @@ class Orchestrator:
         # Compute pylon radius overlay for single-pylon selection
         pylon_overlay = self._compute_pylon_overlay()
 
+        # Compute demand indicators for research mode
+        demand_indicators = None
+        if self.board_mode == "research" and self._active_challenge is not None:
+            demand_indicators = self._compute_demand_indicators()
+
         # Render grid to offscreen framebuffer
         self.renderer.render(selection_box=selection_box,
                              input_ports=input_ports,
                              output_ports=output_ports,
-                             pylon_overlay=pylon_overlay)
+                             pylon_overlay=pylon_overlay,
+                             demand_indicators=demand_indicators)
 
         # Restore default framebuffer for ImGui
         self.ctx.screen.use()

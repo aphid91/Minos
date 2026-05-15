@@ -179,7 +179,8 @@ class Camera:
                     ore_texture=None,
                     selection_box=(0.0, 0.0, 0.0, 0.0),
                     input_ports=None, output_ports=None,
-                    pylon_overlay=None):
+                    pylon_overlay=None,
+                    demand_indicators=None):
         """Render the grid to the camera framebuffer with pan/zoom/aspect correction."""
         if self.program is None or self.vao is None:
             return
@@ -223,6 +224,16 @@ class Camera:
             tryset(self.program, 'pylon_active', 1)
         else:
             tryset(self.program, 'pylon_active', 0)
+
+        # Demand indicator uniforms (research board overlay)
+        MAX_DEMANDS = 32
+        demand_data = list(demand_indicators or [])
+        demand_count = min(len(demand_data), MAX_DEMANDS)
+        demand_data = demand_data[:MAX_DEMANDS]
+        while len(demand_data) < MAX_DEMANDS:
+            demand_data.append((0.0, 0.0, 0.0))
+        tryset(self.program, 'demand_count', demand_count)
+        tryset(self.program, 'demands', demand_data)
 
         grid_texture.use(location=0)
         selection_grid_texture.use(location=1)

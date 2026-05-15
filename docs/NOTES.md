@@ -6,7 +6,7 @@ Minos is a Python prototype for an engine that renders and manipulates polyomino
 
 ## Current State
 
-**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, BeltExtras, SplitterExtras, BridgeExtras, CargoType, PlayerState, AssemblerState, LabState, ResearchState classes in `engine/`. `tick()` function in `engine/tick.py`.
+**Data model**: Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard, Species, EntityType, Recipe, MinoTemplate, BeltExtras, SplitterExtras, BridgeExtras, CargoType, PlayerState, AssemblerState, LabState, ResearchState, Challenge classes in `engine/`. `tick()` function in `engine/tick.py`.
 **Species**: Every Mino has a species (one of 7 tetrominos: I, O, T, S, Z, L, J). Species determines the Mino's shape and color (hue). The Mino constructor accepts either a `Species` object (shape and hue derived from it) or a raw shape array (species=None, random hue — used in tests and for future special minos like research board white-line cells). The 7 species are defined as frozen dataclasses in `engine/species.py` with lookup dicts `SPECIES_BY_NAME` and `SPECIES_BY_ID`.
 **Entity layer**: Every Mino on the board belongs to an Entity (currently single-Mino entities; multi-Mino entities coming in later steps). The orchestrator operates on entities: selecting, deselecting, box-selecting, and deleting all go through the Entity/EntityBoard layer. EntityBoard wraps MinoBoard, tracking entity membership. Minos remain the unit of grid storage and rendering. Each Entity has an optional `recipe_id` linking it to the Recipe it was placed from. Entities also carry tick-related fields: `speed`, `productivity`, `entity_type`, `update_counter`, `update_count`, and `defunct`. When placed from a recipe, these are populated from the Recipe's values. Entities have a `cargo` slot (`CargoType | None`, default None) for carrying resources, and an `extras` slot (e.g. `BeltExtras`) copied from the recipe at placement.
 **Tick driver**: `engine/tick.py` exports `tick(entity_board) -> (fired_count, produced_recipe_ids, research_recipe_ids)` — a two-phase simulation step. Phase 1 iterates entities in ascending ID order: increments `update_counter` by `speed`, fires when counter reaches 1.0 (excess discarded), skips intent computation for defunct entities. Power-gated entities (drill, assembler, lab) also skip intent computation if no footprint cell is within a pylon's radius. Phase 2 applies collected intents. Post-apply: assembler completion check (finds adjacent idle labs for activation or produces to inventory), then `update_count` is incremented for all fired entities and `entity_board.tick_count` advances. The Board Info panel displays the current tick count and a "Step Tick" button for manual advancement.
@@ -17,6 +17,7 @@ Minos is a Python prototype for an engine that renders and manipulates polyomino
 **Pylons + power gating (Step 8)**: Pylons produce ELECTRON into their own cargo slot when empty. Power gating: drills, assemblers, and labs must have at least one footprint cell within a pylon's Euclidean radius disk to compute intents. Radius = `productivity * PYLON_BASE_RADIUS` (default 3.0). Powered cells are precomputed at tick start from all pylons. Pylons themselves are NOT power-gated. Pylon radius overlay: when exactly one pylon is selected, a translucent blue disk is rendered via `pylon_center`/`pylon_radius`/`pylon_active` shader uniforms (same single-selection extra view pattern as port overlay). New intent type: `SelfProduceIntent` (used by both drills and pylons for self-contained cargo production).
 **Assemblers (Step 9)**: Assemblers consume cargo from adjacent entities to fulfill a recipe's cost. `AssemblerState` (mutable dataclass in `entity.py`) tracks `target_recipe_id`, `remaining_cost` (CargoType -> units still needed), and `cost_template` (full cost for reset). Intent: `ConsumeCargoIntent` — assembler scans adjacent entities for cargo matching remaining needs. On completion (all costs zero): checks for adjacent idle labs with matching target recipe. If found, activates the lab (output consumed). Otherwise, recipe goes to player inventory. Assembler recipe assignment via Board Info panel when 1 assembler is selected.
 **Labs & research (Step 10)**: Labs are activated by adjacent assembler completions and produce research progress. `LabState` (mutable dataclass in `entity.py`) tracks `target_recipe_id` and `idle: bool` (True at start). When an assembler completes and an adjacent idle lab matches the recipe, the lab is activated (`idle = False`). On the lab's next tick fire: emits `ProduceResearchIntent`, returns to idle. Research progress is tracked via `ResearchState` (mutable dataclass in `player_state.py`) stored on `PlayerState.research: dict[int, ResearchState]`. Threshold formula: `10 * (tier + 1)`, escalates by 1.5x after each research point earned. Lab recipe assignment via Board Info panel. Recipe window shows research progress bars and point counts.
+**Research engine (Step 11)**: The orchestrator has a top-level `board_mode: "game" | "research"` separate from the interaction mode (select/move/place). Game and research boards are independent `MinoBoard`/`EntityBoard`/`SelectionBoard` triples (game=64x64, research=32x32). Switching mode swaps which triple `self.board`/`self.entity_board`/`self.selection` point to, and calls `renderer.rebind()` to recreate GPU textures at the new dimensions. Camera state (center, zoom) is saved/restored per mode. Ticks only run in game mode. The `Challenge` frozen dataclass (in `engine/challenge.py`) defines adjacency-constraint puzzles: `constraints: {species_id: {neighbor_species_id: count}}`, `palette_species: frozenset[int]`. Constraint evaluation (`demand_status`, `is_challenge_solved`, `compute_all_demands`) operates on MinoBoard's adjacency graph. On the research board, each placed mino is a single-Mino Entity with `recipe_id=None`. Demand indicators are rendered as small colored circles via `demand_count`/`demands[32]` vec3 uniforms in the fragment shader, following the same pattern as port overlays. Positions are pre-computed on CPU with sub-cell corner offsets. Hand-built test challenges in `engine/test_challenges.py`. The Board Info panel switches between game-specific UI (tick controls, assembler/lab config, ore/cargo debug) and research-specific UI (challenge selector, species palette, constraint display, solved status).
 **Recipe & inventory**: A `Recipe` (frozen dataclass) is the blueprint for placing an Entity: mino configuration (list of `MinoTemplate`), entity type, tier, speed, productivity. `PlayerState` holds the recipe registry and inventory (recipe_id -> count). 7 starting recipes are created at game start via `create_starting_recipes()`, one per `EntityType`, each with a random tetromino species. The player starts with 5 copies of each recipe.
 **Placement mode**: Click an inventory item to enter placement mode. A ghost entity follows the cursor (rendered via SelectionBoard with white/red conflict tinting). Left-click places (inventory decrements). Right-click or Escape cancels. R/Shift-R rotates the ghost.
 **Selection**: Click to select/deselect entities. Left-drag on empty space for box-select. Left-drag on a selected mino for drag-to-move. Right-click to toggle persistent move mode. R/Shift-R to rotate selection around cursor. X to delete selection (returns recipe-based entities to inventory). Conflict-aware: entities that can't be placed back (overlapping board content) remain selected; selecting an entity that overlaps existing selection is rejected.
@@ -76,15 +77,22 @@ engine/
                      ResearchState: threshold, progress, points (mutable).
                      add_recipe(), consume(), can_place(), add_to_inventory(),
                      ensure_research(), award_research_progress().
+    challenge.py     Challenge (frozen dataclass): adjacency-constraint puzzle definition.
+                     make_challenge(), demand_status(), is_mino_satisfied(),
+                     is_challenge_solved(), compute_all_demands().
+    test_challenges.py  Hand-built test challenges for research engine validation.
+                        ALL_TEST_CHALLENGES list of (name, factory) pairs.
 render/
     __init__.py  Exports GridRenderer
-    renderer.py  GridRenderer: grid texture, selection grid texture, ore texture, mino SSBO, camera
+    renderer.py  GridRenderer: grid texture, selection grid texture, ore texture, mino SSBO, camera.
+                 rebind(board, selection) swaps board references and recreates textures if size changed.
     camera.py    Camera: pan/zoom/aspect, render target, shader management, zoom_at_cursor
     gl_utils.py  read_shader(), tryset() helpers
     shaders/
         fullscreen_quad.vert   Standard fullscreen quad
         camera.frag            Pan/zoom/aspect + grid cell lookup + SSBO color + selection
                                overlay + selection_box frame + port overlay + ore tint + pylon radius
+                               + demand indicators (research board)
 testing.py       Engine-level tests (no GPU required)
 ```
 
@@ -229,7 +237,7 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 - **Camera**: owns the render target framebuffer (RGBA texture), the shader program, and the fullscreen-quad VAO.
 
 ### Fragment Shader (`render/shaders/camera.frag`)
-Single-pass: pan/zoom/aspect math produces a UV, converted to an integer cell coordinate via `texelFetch` on the grid texture. The cell's mino ID indexes into the SSBO to get the hue, which is converted to RGB via `hsv2rgb(hue, 0.8, 1.0)`. If the mino's `cargo_hue >= 0.0`, a centered colored dot (inner 40% of cell) is drawn using the cargo hue color. Selection grid wins where non-zero, with tint indicating placement legality (white=legal, red=conflict). A `selection_box` uniform draws a 1-pixel-wide white frame when active. Port overlay: `port_count` and `ports[8]` uniforms render cyan (input) or orange (output) diamond shapes at I/O port positions when exactly one entity is selected. Empty cells (ID 0) check the ore texture — ore cells render as desaturated tinted background; non-ore empty cells render near-black. Pylon radius overlay: when `pylon_active != 0`, a translucent blue disk is blended over all cells within `pylon_radius` of `pylon_center`, with soft edge fade. Out-of-bounds renders dark gray.
+Single-pass: pan/zoom/aspect math produces a UV, converted to an integer cell coordinate via `texelFetch` on the grid texture. The cell's mino ID indexes into the SSBO to get the hue, which is converted to RGB via `hsv2rgb(hue, 0.8, 1.0)`. If the mino's `cargo_hue >= 0.0`, a centered colored dot (inner 40% of cell) is drawn using the cargo hue color. Selection grid wins where non-zero, with tint indicating placement legality (white=legal, red=conflict). A `selection_box` uniform draws a 1-pixel-wide white frame when active. Port overlay: `port_count` and `ports[8]` uniforms render cyan (input) or orange (output) diamond shapes at I/O port positions when exactly one entity is selected. Empty cells (ID 0) check the ore texture — ore cells render as desaturated tinted background; non-ore empty cells render near-black. Pylon radius overlay: when `pylon_active != 0`, a translucent blue disk is blended over all cells within `pylon_radius` of `pylon_center`, with soft edge fade. Demand indicator overlay: `demand_count` and `demands[32]` vec3 uniforms render small colored circles at pre-computed sub-cell positions (species hue color, radius 0.12 cells). Out-of-bounds renders dark gray.
 
 ### Zoom
 Scroll-wheel zoom via `Camera.zoom_at_cursor()`. The math keeps the grid cell under the cursor fixed by adjusting `center_x/y` simultaneously with the zoom level: `center_new = center_old + ndc * (1/(2*zoom_old) - 1/(2*zoom_new))`.
@@ -278,6 +286,12 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 | Research threshold escalation | `ceil(threshold * 1.5)` after each point | Increasing difficulty per spec; default `10 * (tier + 1)` |
 | Lab productivity simple 1:1 | One assembler completion = one lab activation | All starting recipes have productivity 1.0; TODO for non-1.0 values |
 | Port visualization via uniforms | `port_count` + `ports[8]` vec3 uniforms | Small fixed-size data (max 3 ports for splitter); no new textures needed |
+| Dual board mode | `board_mode: "game" \| "research"` swaps board triple references | Game state preserved across switches; no need to serialize/restore |
+| Separate board instances | Game and research are independent MinoBoard/EntityBoard/SelectionBoard triples | Clean separation; no risk of cross-contamination between game and research state |
+| Shared mino ID pool | Both boards draw from global `id_provider` | IDs never collide because each board's grid texture only references its own minos |
+| Research minos as entities | Single-Mino entities with `recipe_id=None` on research board | Reuses all existing selection/move/delete/place infrastructure |
+| Demand indicators via uniforms | `demand_count` + `demands[32]` vec3 uniforms | Follows port overlay pattern; sufficient for 32x32 research board |
+| renderer.rebind() | Recreates textures on board dimension change, forces dirty flags | Clean mode switch without destroying/recreating the entire renderer |
 | Single-selection port overlay | Ports only shown for exactly one selected entity | Avoids visual clutter; same pattern will be used for pylon radius in Step 9 |
 | Cargo visual via MINO_STRUCT | Second float `cargo_hue` in SSBO, rendered as centered dot | No separate overlay pass; leverages existing single-pass shader |
 | Entity speed default 0.0 | Test/legacy entities never fire | Safe default; active entities get speed from recipe at placement |
@@ -287,9 +301,9 @@ Every site that assumes the per-mino data layout is marked with `// MINO_STRUCT`
 
 ## Future Plans
 
-See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-10 are complete. Upcoming steps:
+See `docs/GAME_SPEC.md` for the full game specification. Implementation follows the 13-step plan in Section 10 of that spec. Steps 1-11 are complete. Upcoming steps:
 
-- **Steps 11-13**: Research engine, challenge generation, recipe minting, defunct handling.
+- **Steps 12-13**: Challenge generation, recipe minting, defunct handling.
 - **Future**: Extend single-selection extra visuals (ports, pylon radius) to work with multiple selections.
 
 ### TELOS: GPU Port
@@ -343,3 +357,8 @@ When working on this project:
 43. Research progress is tracked on `PlayerState.research: dict[int, ResearchState]`, NOT on the frozen Recipe object. The Recipe's `research_threshold/progress/points` fields are inert defaults at 0. Use `player_state.ensure_research(recipe_id)` to get or create the mutable state.
 44. Lab recipe assignment UI follows the same pattern as assembler recipe assignment: Board Info panel shows configuration when exactly 1 lab is selected, with recipe selector buttons calling `orchestrator.assign_lab_recipe()`.
 45. `ProduceResearchIntent` passes through conflict resolution uncontested (same as `SelfProduceIntent`). It's collected into `research_recipe_ids` during `_apply_intent`.
+46. The orchestrator has a top-level `board_mode` ("game"/"research") that is distinct from the interaction `mode` ("select"/"move"/"place"). Switching board mode swaps `self.board`, `self.entity_board`, and `self.selection` to point at the appropriate triple, then calls `renderer.rebind()`. Both triples exist for the orchestrator's full lifetime.
+47. Research board minos are single-Mino entities with `recipe_id=None` and `entity_type=None`. They reuse all existing placement/selection infrastructure. In research mode, `_place_confirm` skips inventory consumption and `_delete_selection` skips inventory return.
+48. `Challenge` is a frozen dataclass in `engine/challenge.py`. Constraint evaluation functions (`demand_status`, `is_challenge_solved`, `compute_all_demands`) operate on MinoBoard's adjacency graph via `board.get_neighbs()`. They are pure engine functions with no rendering dependency.
+49. `renderer.rebind(board, selection)` handles board dimension changes by releasing and recreating GPU textures. It forces all dirty flags so the next `render()` uploads everything. Called during mode switch.
+50. Demand indicators follow the same uniform-array pattern as ports: pre-computed positions with sub-cell offsets, uploaded as vec3 tuples, rendered as circles in the fragment shader. Max 32 indicators.
