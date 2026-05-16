@@ -904,8 +904,8 @@ def _make_belt_chain(eb, belt_recipe, count, start_x=5, start_y=5):
     return belts
 
 
-def test_belt_push_single():
-    """A belt with cargo pushes to an adjacent empty belt."""
+def test_belt_pull_single():
+    """An empty belt pulls cargo from an adjacent belt whose output points at it."""
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
     recipes = create_starting_recipes()
@@ -920,13 +920,13 @@ def test_belt_push_single():
     for _ in range(4):
         tick(eb)
 
-    assert belts[0].cargo is None, "Belt 0 should have pushed cargo"
-    assert belts[1].cargo == CargoType.RED, "Belt 1 should have received cargo"
-    print("  PASS: test_belt_push_single")
+    assert belts[0].cargo is None, "Belt 0 should have been pulled from"
+    assert belts[1].cargo == CargoType.RED, "Belt 1 should have pulled cargo"
+    print("  PASS: test_belt_pull_single")
 
 
-def test_belt_empty_does_nothing():
-    """An empty belt (no cargo) does nothing when it fires — belts are push-only."""
+def test_belt_no_pull_without_output_alignment():
+    """A belt does not pull from a neighbor whose output port does not point at it."""
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
     recipes = create_starting_recipes()
@@ -942,7 +942,8 @@ def test_belt_empty_does_nothing():
                   extras=belt_recipe.extras)
     assert eb.add(belt)
 
-    # Place a non-belt entity adjacent with cargo — belt should NOT pull from it
+    # Place a source adjacent with cargo but NO extras (no output port)
+    # Belt cannot pull because source has no output port pointing at it
     source_mino = Mino(np.array([[0, 0]]), Transform(4, 5, 0))
     source = Entity([source_mino], entity_type=EntityType.DRILL, speed=0.0,
                     cargo=CargoType.BLUE)
@@ -955,13 +956,13 @@ def test_belt_empty_does_nothing():
     for _ in range(4):
         tick(eb)
 
-    assert belt.cargo is None, "Empty belt should not pull (push-only)"
+    assert belt.cargo is None, "Belt should not pull from source without output alignment"
     assert source.cargo == CargoType.BLUE, "Source should still have cargo"
-    print("  PASS: test_belt_empty_does_nothing")
+    print("  PASS: test_belt_no_pull_without_output_alignment")
 
 
-def test_belt_push_blocked():
-    """Belt cannot push cargo to a target that already has cargo."""
+def test_belt_full_does_not_pull():
+    """A belt that already has cargo does not pull from upstream."""
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
     recipes = create_starting_recipes()
@@ -974,9 +975,9 @@ def test_belt_push_blocked():
     for _ in range(4):
         tick(eb)
 
-    assert belts[0].cargo == CargoType.RED, "Belt 0 should still have cargo (push blocked)"
-    assert belts[1].cargo == CargoType.BLUE, "Belt 1 should still have its cargo"
-    print("  PASS: test_belt_push_blocked")
+    assert belts[0].cargo == CargoType.RED, "Belt 0 should still have cargo"
+    assert belts[1].cargo == CargoType.BLUE, "Belt 1 already full, should not pull"
+    print("  PASS: test_belt_full_does_not_pull")
 
 
 def test_belt_no_target():
@@ -1135,9 +1136,11 @@ def test_splitter_round_robin():
     """Splitter alternates between two outputs over successive fire cycles.
 
     Round-robin uses activation_count % len(output_offsets).
-    activation_count increments when the splitter gains cargo (via push from
+    activation_count advances on intake (when splitter receives cargo from
     upstream).  When manually setting cargo in tests, we must also manually
-    set activation_count to simulate the upstream push event.
+    set activation_count to simulate the upstream pull event.
+    Downstream output belts pull from the splitter; only the belt at the
+    active output index can pull.
     """
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
@@ -1145,26 +1148,27 @@ def test_splitter_round_robin():
 
     splitter, out0, out1 = _make_splitter_with_outputs(eb, recipes)
 
-    # First fire: activation_count=0 -> output index 0
+    # First fire: activation_count=0 -> output index 0 is active
+    # out0 can pull from splitter, out1 cannot
     splitter.cargo = CargoType.RED
     splitter.activation_count = 0  # simulate: first cargo arrival
     tick(eb)
 
-    assert splitter.cargo is None, "Splitter should have pushed"
-    assert out0.cargo == CargoType.RED, "First push should go to output 0"
+    assert splitter.cargo is None, "Splitter should have been pulled from"
+    assert out0.cargo == CargoType.RED, "Output 0 should pull (active index 0)"
     assert out1.cargo is None
 
     # Clear output 0 for next round
     out0.cargo = None
 
-    # Second fire: activation_count=1 -> output index 1
+    # Second fire: activation_count=1 -> output index 1 is active
     splitter.cargo = CargoType.BLUE
     splitter.activation_count = 1  # simulate: second cargo arrival
     tick(eb)
 
-    assert splitter.cargo is None, "Splitter should have pushed again"
+    assert splitter.cargo is None, "Splitter should have been pulled from again"
     assert out0.cargo is None
-    assert out1.cargo == CargoType.BLUE, "Second push should go to output 1"
+    assert out1.cargo == CargoType.BLUE, "Output 1 should pull (active index 1)"
 
     # Clear output 1
     out1.cargo = None
@@ -1175,34 +1179,35 @@ def test_splitter_round_robin():
     tick(eb)
 
     assert splitter.cargo is None
-    assert out0.cargo == CargoType.GREEN, "Third push should wrap to output 0"
+    assert out0.cargo == CargoType.GREEN, "Third pull should wrap to output 0"
 
     print("  PASS: test_splitter_round_robin")
 
 
 def test_splitter_blocked_output_holds():
-    """Splitter does NOT fall through to next output if selected output is blocked."""
+    """Splitter holds cargo when the belt at the active output is full (cannot pull)."""
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
     recipes = create_starting_recipes()
 
     splitter, out0, out1 = _make_splitter_with_outputs(eb, recipes)
 
-    # Block output 0: give it cargo already
+    # Block output 0: give it cargo already (it won't pull since it's full)
     out0.cargo = CargoType.BLUE
 
-    # Give splitter cargo, tick. activation_count=0 -> tries output 0, blocked
+    # Give splitter cargo, tick. activation_count=0 -> active output is index 0
+    # out0 has cargo so it won't pull; out1 can't pull because output 1 is not active
     splitter.cargo = CargoType.RED
     tick(eb)
 
     assert splitter.cargo == CargoType.RED, "Splitter should hold cargo (output 0 blocked)"
-    assert out1.cargo is None, "Output 1 should NOT receive cargo (no fallthrough)"
+    assert out1.cargo is None, "Output 1 should NOT receive cargo (not active output)"
 
     print("  PASS: test_splitter_blocked_output_holds")
 
 
-def test_splitter_empty_does_nothing():
-    """Empty splitter does nothing when it fires — splitters are push-only."""
+def test_splitter_no_pull_without_output_alignment():
+    """Empty splitter does not pull from a neighbor without a valid output port."""
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
     recipes = create_starting_recipes()
@@ -1220,7 +1225,8 @@ def test_splitter_empty_does_nothing():
                       extras=splitter_recipe.extras)
     assert eb.add(splitter)
 
-    # Place a source entity adjacent with cargo — splitter should NOT pull
+    # Place a source entity adjacent with cargo but NO extras (no output port)
+    # Splitter cannot pull because source has no output pointing at it
     source_mino = Mino(np.array([[0, 0]]), Transform(sx - 1, sy, 0))
     source = Entity([source_mino], entity_type=EntityType.DRILL, speed=0.0,
                     cargo=CargoType.RED)
@@ -1229,10 +1235,10 @@ def test_splitter_empty_does_nothing():
     assert splitter.cargo is None
     tick(eb)
 
-    assert splitter.cargo is None, "Empty splitter should not pull (push-only)"
+    assert splitter.cargo is None, "Splitter should not pull from source without output alignment"
     assert source.cargo == CargoType.RED, "Source should still have cargo"
 
-    print("  PASS: test_splitter_empty_does_nothing")
+    print("  PASS: test_splitter_no_pull_without_output_alignment")
 
 
 # ── Bridge tests (Step 6) ────────────────────────────────────────
@@ -1250,11 +1256,11 @@ def test_bridge_starting_recipe_has_extras():
 
 
 def test_bridge_teleport():
-    """Bridge with cargo pushes across the gap to its output target.
+    """Target belt pulls cargo from a bridge across the gap.
 
-    Bridges are push-only: they push cargo when they have it.
     The 'teleport' is emergent — the bridge's output offset spans the gap
-    between its two mino components.
+    between its two mino components. The target pulls from the bridge
+    because the bridge's output port overlaps the target's footprint.
     """
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
@@ -1262,7 +1268,7 @@ def test_bridge_teleport():
 
     bridge_recipe = [r for r in recipes if r.entity_type == EntityType.BRIDGE][0]
 
-    # Place bridge at (10, 10) — creates two minos separated by a gap
+    # Place bridge at (10, 10) ��� creates two minos separated by a gap
     bx, by = 10, 10
     minos = []
     for mt in bridge_recipe.minos:
@@ -1280,33 +1286,34 @@ def test_bridge_teleport():
                     extras=bridge_recipe.extras)
     assert eb.add(bridge), "Bridge placement failed"
 
-    # Place a target at the bridge's output position
+    # Place a target belt at the bridge's output position (speed=1.0 so it can pull)
     from engine.tick import _world_offset
     ox, oy = _world_offset(bridge_recipe.extras.output_offset, 0, bx, by)
+    target_extras = BeltExtras(output_offset=(1, 0))
     target_mino = Mino(np.array([[0, 0]]), Transform(ox, oy, 0))
-    target = Entity([target_mino], entity_type=EntityType.BELT, speed=0.0,
-                    extras=None)
+    target = Entity([target_mino], entity_type=EntityType.BELT, speed=1.0,
+                    extras=target_extras)
     assert eb.add(target), f"Target at ({ox},{oy}) placement failed"
 
-    # Give bridge cargo directly, then tick — bridge pushes to target
+    # Give bridge cargo directly, then tick — target pulls from bridge
     bridge.cargo = CargoType.RED
     tick(eb)
-    assert bridge.cargo is None, "Bridge should have pushed cargo"
-    assert target.cargo == CargoType.RED, "Target should have received cargo (teleport)"
+    assert bridge.cargo is None, "Bridge should have been pulled from"
+    assert target.cargo == CargoType.RED, "Target should have pulled cargo (teleport)"
 
     print("  PASS: test_bridge_teleport")
 
 
 # ── Conflict resolution tests (Step 6) ────────────────────────────
 
-def test_push_conflict_resolution():
-    """Two entities pushing to same target: contested resource picks winner."""
+def test_pull_conflict_resolution():
+    """Empty belt pulling from two sources: picks one via activation_count % N."""
     eb, _ = fresh_entity_env()
 
-    # Target at (5, 5) — empty belt
+    # Target at (5, 5) — empty belt that will pull (speed=1.0)
     belt_extras_t = BeltExtras(output_offset=(1, 0))
     t_m = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
-    target = Entity([t_m], entity_type=EntityType.BELT, speed=0.0, extras=belt_extras_t)
+    target = Entity([t_m], entity_type=EntityType.BELT, speed=1.0, extras=belt_extras_t)
     assert eb.add(target)
 
     # Belt A at (4, 5) with output_offset=(1, 0) -> output at (5, 5)
@@ -1323,15 +1330,15 @@ def test_push_conflict_resolution():
                cargo=CargoType.BLUE)
     assert eb.add(b)
 
-    # Both fire on tick 1, both try to push to target
+    # Target fires on tick 1, finds two sources, picks one
     tick(eb)
 
-    # Only one should succeed
-    assert target.cargo is not None, "Target should have received cargo"
-    pushed = (a.cargo is None) + (b.cargo is None)
-    assert pushed == 1, f"Exactly one pusher should have succeeded, got {pushed}"
+    # Only one source should have been pulled from
+    assert target.cargo is not None, "Target should have pulled cargo"
+    pulled = (a.cargo is None) + (b.cargo is None)
+    assert pulled == 1, f"Exactly one source should have been pulled from, got {pulled}"
 
-    print("  PASS: test_push_conflict_resolution")
+    print("  PASS: test_pull_conflict_resolution")
 
 
 # ── Drill + ore tests (Step 7) ────────────────────────────────────
@@ -1436,8 +1443,8 @@ def test_drill_multi_ore_colors():
     print("  PASS: test_drill_multi_ore_colors")
 
 
-def test_drill_pushes_to_belt():
-    """Drill pushes cargo to adjacent belt via output port."""
+def test_belt_pulls_from_drill():
+    """Belt pulls cargo from adjacent drill whose output port points at it."""
     from engine.recipe import SingleOutputExtras
     eb, _ = fresh_entity_env()
     eb.mino_board.set_ore(5, 5, CargoType.GREEN)
@@ -1465,11 +1472,11 @@ def test_drill_pushes_to_belt():
     tick(eb)
     assert drill.cargo == CargoType.GREEN
 
-    # Tick 2: drill pushes GREEN to belt
+    # Tick 2: belt pulls GREEN from drill
     tick(eb)
-    assert drill.cargo is None, "Drill should have pushed to belt"
-    assert belt.cargo == CargoType.GREEN, "Belt should have drill's cargo"
-    print("  PASS: test_drill_pushes_to_belt")
+    assert drill.cargo is None, "Drill should have been pulled from"
+    assert belt.cargo == CargoType.GREEN, "Belt should have pulled drill's cargo"
+    print("  PASS: test_belt_pulls_from_drill")
 
 
 # ── Pylon + power gating tests (Step 8) ────────────────────────
@@ -1500,8 +1507,8 @@ def test_pylon_holds_when_full():
     print("  PASS: test_pylon_holds_when_full")
 
 
-def test_pylon_pushes_to_belt():
-    """Pylon pushes ELECTRON to adjacent belt via output port."""
+def test_belt_pulls_from_pylon():
+    """Belt pulls ELECTRON from adjacent pylon whose output port points at it."""
     eb, _ = fresh_entity_env()
 
     # Pylon at (5, 5) with output pointing right to (6, 5)
@@ -1522,11 +1529,11 @@ def test_pylon_pushes_to_belt():
     tick(eb)
     assert pylon.cargo == CargoType.ELECTRON
 
-    # Tick 2: pylon pushes ELECTRON to belt
+    # Tick 2: belt pulls ELECTRON from pylon
     tick(eb)
-    assert pylon.cargo is None, "Pylon should have pushed to belt"
+    assert pylon.cargo is None, "Pylon should have been pulled from"
     assert belt.cargo == CargoType.ELECTRON
-    print("  PASS: test_pylon_pushes_to_belt")
+    print("  PASS: test_belt_pulls_from_pylon")
 
 
 
@@ -1901,8 +1908,9 @@ if __name__ == "__main__":
     test_entity_cargo_slot()
     test_entity_extras_slot()
     test_belt_starting_recipe_has_extras()
-    test_belt_push_single()
-    test_belt_push_blocked()
+    test_belt_pull_single()
+    test_belt_no_pull_without_output_alignment()
+    test_belt_full_does_not_pull()
     test_belt_no_target()
     test_five_belt_chain()
     test_cargo_visual_sync()
@@ -1911,13 +1919,14 @@ if __name__ == "__main__":
     test_splitter_starting_recipe_has_extras()
     test_splitter_round_robin()
     test_splitter_blocked_output_holds()
+    test_splitter_no_pull_without_output_alignment()
     print()
     print("Running bridge tests (Step 6)...")
     test_bridge_starting_recipe_has_extras()
     test_bridge_teleport()
     print()
     print("Running conflict resolution tests (Step 6)...")
-    test_push_conflict_resolution()
+    test_pull_conflict_resolution()
     print()
     print("Running drill + ore tests (Step 7)...")
     test_ore_layer()
@@ -1925,11 +1934,12 @@ if __name__ == "__main__":
     test_drill_no_ore_no_produce()
     test_drill_holds_when_full()
     test_drill_multi_ore_colors()
+    test_belt_pulls_from_drill()
     print()
     print("Running pylon + power gating tests (Step 8)...")
     test_pylon_produces_electron()
     test_pylon_holds_when_full()
-    test_pylon_pushes_to_belt()
+    test_belt_pulls_from_pylon()
     test_drill_powered_produces()
     test_drill_outside_radius_no_produce()
     print()

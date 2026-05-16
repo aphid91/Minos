@@ -35,8 +35,8 @@ L_SPECIES = Species(5, "L", ((0, 0), (0, 1), (0, 2), (1, 0)), 0.083)   # orange
 J_SPECIES = Species(6, "J", ((0, 0), (1, 0), (1, 1), (1, 2)), 0.667)   # blue
 
 ALL_SPECIES: tuple[Species, ...] = (
-    I_SPECIES, O_SPECIES, T_SPECIES, S_SPECIES,
-    Z_SPECIES, L_SPECIES, J_SPECIES,
+    I_SPECIES, T_SPECIES, L_SPECIES, O_SPECIES, J_SPECIES, 
+    S_SPECIES, Z_SPECIES,  
 )
 
 SPECIES_BY_NAME: dict[str, Species] = {s.name: s for s in ALL_SPECIES}

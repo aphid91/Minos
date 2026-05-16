@@ -162,7 +162,7 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
         rng = random.Random(42)
 
     species_pool = list(ALL_SPECIES)
-    rng.shuffle(species_pool)
+    #rng.shuffle(species_pool)
 
     recipes = []
 
@@ -214,8 +214,8 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             max_y = max(c[1] for c in cells)
             extras = SplitterExtras(
                 output_offsets=(
-                    (min_x, max_y + 1),   # top output
-                    (min_x, min_y - 1),   # bottom output
+                    (min_x-1, min_y),   # top output
+                    (max_x, min_y),   # bottom output
                 ),
             )
 
