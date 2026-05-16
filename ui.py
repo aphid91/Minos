@@ -247,42 +247,15 @@ class UIBase:
                 imgui.same_line()
             imgui.new_line()
 
-        # ── Lab configuration (Step 10) ──────────────────
+        # ── Lab status (Step 10) ──────────────────
         labs = [e for e in selected.values()
                 if e.entity_type == EntityType.LAB]
         if len(labs) == 1:
             lab = labs[0]
             imgui.separator()
-            imgui.text("Lab Configuration")
-
-            if lab.state and lab.state.target_recipe_id is not None:
-                target = orch.player_state.recipes.get(
-                    lab.state.target_recipe_id)
-                if target:
-                    imgui.text(f"Researching: {target.name}")
-                    status = "Idle" if lab.state.idle else "Active"
-                    imgui.text(f"Status: {status}")
-
-                    rs = orch.player_state.research.get(
-                        lab.state.target_recipe_id)
-                    if rs:
-                        fraction = rs.progress / rs.threshold if rs.threshold > 0 else 0.0
-                        imgui.progress_bar(fraction,
-                            imgui.ImVec2(-1, 0),
-                            f"{rs.progress}/{rs.threshold}")
-                        imgui.text(f"Research Points: {rs.points}")
-                else:
-                    imgui.text("Researching: (unknown recipe)")
-            else:
-                imgui.text("No recipe assigned")
-
-            imgui.text("Assign recipe:")
-            for recipe in orch.player_state.recipes.values():
-                label = f"{recipe.name} (T{recipe.tier})##{recipe.id}_lab"
-                if imgui.button(label):
-                    orch.assign_lab_recipe(lab, recipe.id)
-                imgui.same_line()
-            imgui.new_line()
+            imgui.text("Lab")
+            status = "Idle" if (lab.state is None or lab.state.idle) else "Active"
+            imgui.text(f"Status: {status}")
 
     def _draw_research_panels(self, orch):
         """Draw research-mode-specific UI within the Board Info panel."""

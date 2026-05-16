@@ -1184,8 +1184,8 @@ def test_splitter_round_robin():
     print("  PASS: test_splitter_round_robin")
 
 
-def test_splitter_blocked_output_holds():
-    """Splitter holds cargo when the belt at the active output is full (cannot pull)."""
+def test_splitter_blocked_output_doesnt_hold():
+    """Splitter doesn't hold cargo when the belt at the active output is full (other output can pull)."""
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
     recipes = create_starting_recipes()
@@ -1196,12 +1196,12 @@ def test_splitter_blocked_output_holds():
     out0.cargo = CargoType.BLUE
 
     # Give splitter cargo, tick. activation_count=0 -> active output is index 0
-    # out0 has cargo so it won't pull; out1 can't pull because output 1 is not active
+    # out0 has cargo so it won't pull; out1 pulls instead because output 1 is blocked and there's no conflict
     splitter.cargo = CargoType.RED
     tick(eb)
 
-    assert splitter.cargo == CargoType.RED, "Splitter should hold cargo (output 0 blocked)"
-    assert out1.cargo is None, "Output 1 should NOT receive cargo (not active output)"
+    assert splitter.cargo == None, "Splitter should hold cargo (output 0 blocked)"
+    assert out1.cargo is CargoType.RED, "Output 1 should NOT receive cargo (not active output)"
 
     print("  PASS: test_splitter_blocked_output_holds")
 
@@ -1629,7 +1629,7 @@ def test_research_state():
 
 
 def test_assembler_activates_lab():
-    """Assembler completion activates an adjacent idle lab with matching recipe."""
+    """Assembler completion activates an adjacent idle lab (any idle lab accepts)."""
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
 
@@ -1648,10 +1648,10 @@ def test_assembler_activates_lab():
                  ))
     assert eb.add(asm)
 
-    # Lab at (6, 5) — adjacent to assembler — researching recipe 99
+    # Lab at (6, 5) — adjacent to assembler — idle, no pre-assigned recipe
     m_l = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
     lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
-                 state=LabState(target_recipe_id=99, idle=True))
+                 state=LabState())
     assert eb.add(lab)
 
     # Source with RED cargo at (4, 5) — adjacent to assembler
@@ -1661,10 +1661,11 @@ def test_assembler_activates_lab():
     assert eb.add(source)
 
     # Tick 1: assembler consumes RED from source -> cost all zero -> completion
-    # Adjacent lab with matching recipe -> lab activated, nothing goes to inventory
+    # Adjacent idle lab -> lab activated with assembler's recipe
     _fired, produced, researched = tick(eb)
     assert len(produced) == 0, "Output should go to lab, not inventory"
     assert not lab.state.idle, "Lab should be activated"
+    assert lab.state.target_recipe_id == 99, "Lab should receive assembler's recipe"
 
     # Tick 2: lab fires, emits ProduceResearchIntent, goes back to idle
     _fired, produced, researched = tick(eb)
@@ -1748,8 +1749,8 @@ def test_lab_idle_does_nothing():
     print("  PASS: test_lab_idle_does_nothing")
 
 
-def test_lab_mismatched_recipe_not_activated():
-    """Assembler completion does not activate lab with different target recipe."""
+def test_lab_accepts_any_assembler_recipe():
+    """Any idle lab accepts any assembler's completed recipe."""
     eb, _ = fresh_entity_env()
     reset_recipe_ids()
 
@@ -1768,10 +1769,10 @@ def test_lab_mismatched_recipe_not_activated():
                  ))
     assert eb.add(asm)
 
-    # Lab researching DIFFERENT recipe (42)
+    # Lab with no pre-assigned recipe — should still be activated
     m_l = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
     lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
-                 state=LabState(target_recipe_id=42, idle=True))
+                 state=LabState())
     assert eb.add(lab)
 
     # Source with RED cargo
@@ -1781,12 +1782,12 @@ def test_lab_mismatched_recipe_not_activated():
     assert eb.add(source)
 
     _fired, produced, researched = tick(eb)
-    # Lab recipe doesn't match -> output goes to inventory
-    assert len(produced) == 1
-    assert produced[0] == 99
-    assert lab.state.idle, "Lab should NOT be activated (recipe mismatch)"
+    # Idle lab should be activated and receive the assembler's recipe
+    assert len(produced) == 0, "Output should go to lab, not inventory"
+    assert not lab.state.idle, "Lab should be activated"
+    assert lab.state.target_recipe_id == 99, "Lab should receive recipe from assembler"
 
-    print("  PASS: test_lab_mismatched_recipe_not_activated")
+    print("  PASS: test_lab_accepts_any_assembler_recipe")
 
 
 def test_full_research_chain():
@@ -1817,10 +1818,10 @@ def test_full_research_chain():
                  ))
     assert eb.add(asm)
 
-    # Lab at (6, 5) researching same recipe
+    # Lab at (6, 5) — idle, no pre-assigned recipe (accepts any)
     m_l = Mino(np.array([[0, 0]]), Transform(6, 5, 0))
     lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
-                 state=LabState(target_recipe_id=target_recipe.id, idle=True))
+                 state=LabState())
     assert eb.add(lab)
 
     rs = ps.research[target_recipe.id]
@@ -1918,7 +1919,7 @@ if __name__ == "__main__":
     print("Running splitter tests (Step 6)...")
     test_splitter_starting_recipe_has_extras()
     test_splitter_round_robin()
-    test_splitter_blocked_output_holds()
+    test_splitter_blocked_output_doesnt_hold()
     test_splitter_no_pull_without_output_alignment()
     print()
     print("Running bridge tests (Step 6)...")
@@ -1950,6 +1951,6 @@ if __name__ == "__main__":
     test_assembler_no_lab_produces_to_inventory()
     test_lab_no_recipe_does_nothing()
     test_lab_idle_does_nothing()
-    test_lab_mismatched_recipe_not_activated()
+    test_lab_accepts_any_assembler_recipe()
     test_full_research_chain()
     print("\nAll tests passed!")

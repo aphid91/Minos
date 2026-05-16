@@ -125,13 +125,10 @@ def _find_pull_sources(entity, entity_board):
 
             if isinstance(extras, SplitterExtras):
                 # Check if any output offset points at our footprint
-                for idx, offset in enumerate(extras.output_offsets):
+                for offset in extras.output_offsets:
                     ox, oy = _world_offset(offset, adj_orient, adj_wx, adj_wy)
                     if (ox, oy) in footprint:
-                        # Only valid if this is the splitter's active output
-                        active_idx = adj.activation_count % len(extras.output_offsets)
-                        if idx == active_idx:
-                            sources.append(adj)
+                        sources.append(adj)
                         break
             else:
                 # BeltExtras, BridgeExtras, SingleOutputExtras all have output_offset
@@ -512,12 +509,11 @@ def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
             if all(v <= 0 for v in entity.state.remaining_cost.values()):
                 recipe_id = entity.state.target_recipe_id
                 entity.activation_count += 1
-                # Check for adjacent idle labs with matching target recipe
+                # Check for adjacent idle labs (any idle lab accepts any recipe)
                 adj_labs = sorted(
                     [adj for adj in _adjacent_entities(entity, entity_board)
                      if (adj.entity_type == EntityType.LAB
                          and adj.state is not None
-                         and adj.state.target_recipe_id == recipe_id
                          and adj.state.idle)],
                     key=lambda e: e.id,
                 )
@@ -525,6 +521,7 @@ def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
                     # Activate one lab via round-robin; output is consumed
                     chosen = adj_labs[entity.activation_count % len(adj_labs)]
                     chosen.state.idle = False
+                    chosen.state.target_recipe_id = recipe_id
                     chosen.activation_count += 1
                 else:
                     # No matching lab — output goes to player inventory

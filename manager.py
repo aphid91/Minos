@@ -384,8 +384,8 @@ class Orchestrator:
         self.mode = "move"
 
     def _move_right_down(self):
-        """Exit move mode. Selection stays intact — user deselects manually."""
-        self._exit_move_mode()
+        """Delete selection (return to inventory) and exit move mode."""
+        self._delete_selection()
 
     def _delete_selection(self):
         """Delete all selected entities, returning recipe-based ones to inventory."""
@@ -489,6 +489,12 @@ class Orchestrator:
                 clone_mino.transform.y = orig_mino.transform.y
                 clone_mino.transform.orientation = orig_mino.transform.orientation
 
+            # Copy assembler recipe assignment from original
+            if (entity.entity_type == EntityType.ASSEMBLER
+                    and entity.state is not None
+                    and entity.state.target_recipe_id is not None):
+                self.assign_assembler_recipe(clone, entity.state.target_recipe_id)
+
             # Add clone to selection
             for mino in clone.minos:
                 self.selection.add(mino)
@@ -522,6 +528,12 @@ class Orchestrator:
                 clone_mino.transform.x = orig_mino.transform.x
                 clone_mino.transform.y = orig_mino.transform.y
                 clone_mino.transform.orientation = orig_mino.transform.orientation
+
+            # Copy assembler recipe assignment from original
+            if (entity.entity_type == EntityType.ASSEMBLER
+                    and entity.state is not None
+                    and entity.state.target_recipe_id is not None):
+                self.assign_assembler_recipe(clone, entity.state.target_recipe_id)
 
             # Try to place on entity board
             if self.entity_board.add(clone):
@@ -813,24 +825,6 @@ class Orchestrator:
             remaining_cost=dict(converted),
             cost_template=converted,
         )
-
-    def assign_lab_recipe(self, entity: Entity, target_recipe_id: int):
-        """Assign a target recipe for a lab entity to research.
-
-        Works on any Entity reference (selected or on board).
-        Creates/replaces the entity's LabState with the chosen recipe.
-        """
-        if entity.entity_type != EntityType.LAB:
-            return
-        recipe = self.player_state.recipes.get(target_recipe_id)
-        if recipe is None:
-            return
-        self.player_state.ensure_research(target_recipe_id)
-        if entity.state is None:
-            entity.state = LabState(target_recipe_id=target_recipe_id, idle=True)
-        else:
-            entity.state.target_recipe_id = target_recipe_id
-            entity.state.idle = True
 
     # ── Board mode switching (game ↔ research) ──────────────────
 
