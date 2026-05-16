@@ -27,38 +27,43 @@ class MinoTemplate(NamedTuple):
 
 @dataclass(frozen=True)
 class BeltExtras:
-    """Belt-specific recipe extras: input and output cell offsets.
+    """Belt-specific recipe extras: output cell offset.
 
-    Offsets are local coordinates relative to the entity's placement origin.
-    They rotate with the entity's orientation via the same rotation math
-    as Transform.  Each offset identifies a cell *adjacent* to the entity's
-    footprint — the cell where the belt pulls cargo from (input) or pushes
-    cargo to (output).
+    Offset is a local coordinate relative to the entity's placement origin.
+    Rotates with the entity's orientation via the same rotation math
+    as Transform.  Identifies the cell adjacent to the entity's footprint
+    where the belt pushes cargo to.
     """
-    input_offset: tuple[int, int]
     output_offset: tuple[int, int]
 
 
 @dataclass(frozen=True)
 class SplitterExtras:
-    """Splitter-specific recipe extras: one input, multiple outputs.
+    """Splitter-specific recipe extras: multiple outputs.
 
     output_offsets is a tuple of (x, y) local coordinate pairs.
-    Round-robin selection uses update_count % len(output_offsets).
+    Round-robin selection uses activation_count % len(output_offsets).
     """
-    input_offset: tuple[int, int]
     output_offsets: tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True)
 class BridgeExtras:
-    """Bridge-specific recipe extras: input and output offsets.
+    """Bridge-specific recipe extras: output offset.
 
-    Input is adjacent to the first mino's footprint; output is adjacent
-    to the second mino's footprint.  Both in local coordinates relative
-    to the entity's placement origin (minos[0]).
+    Output is adjacent to the second mino's footprint, in local
+    coordinates relative to the entity's placement origin (minos[0]).
     """
-    input_offset: tuple[int, int]
+    output_offset: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class SingleOutputExtras:
+    """Single output port for drills and pylons.
+
+    Offset is a local coordinate relative to the entity's placement origin.
+    The entity pushes its produced cargo to this adjacent cell.
+    """
     output_offset: tuple[int, int]
 
 
@@ -181,10 +186,9 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             # Cost: 8 ore (2 footprints * 4 cells) + 2 electrons
             cost = {species.name: 8, "electron": 2}
             name = "Bridge"
-            # I/O: input below first mino, output above second mino
+            # Output above second mino
             max_y_2 = gap_offset + max_y  # max y of second mino in local coords
             extras = BridgeExtras(
-                input_offset=(min_x, min_y - 1),
                 output_offset=(min_x, max_y_2 + 1),
             )
         else:
@@ -193,29 +197,44 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             cost = {species.name: 4, "electron": 1}
             name = etype.name.capitalize()
 
-        # Belt I/O offsets: input left of footprint, output right of footprint
+        # Belt output: right of footprint
         if etype == EntityType.BELT:
             cells = species.cells
-            min_x = min(c[0] for c in cells)
             max_x = max(c[0] for c in cells)
             min_y = min(c[1] for c in cells)
             extras = BeltExtras(
-                input_offset=(min_x - 1, min_y),
                 output_offset=(max_x + 1, min_y),
             )
 
-        # Splitter I/O: input left, two outputs top and bottom (T-shaped flow)
+        # Splitter outputs: top and bottom (T-shaped flow)
         if etype == EntityType.SPLITTER:
             cells = species.cells
             min_x = min(c[0] for c in cells)
             min_y = min(c[1] for c in cells)
             max_y = max(c[1] for c in cells)
             extras = SplitterExtras(
-                input_offset=(min_x - 1, min_y),
                 output_offsets=(
                     (min_x, max_y + 1),   # top output
                     (min_x, min_y - 1),   # bottom output
                 ),
+            )
+
+        # Drill output: right of footprint
+        if etype == EntityType.DRILL:
+            cells = species.cells
+            max_x = max(c[0] for c in cells)
+            min_y = min(c[1] for c in cells)
+            extras = SingleOutputExtras(
+                output_offset=(max_x + 1, min_y),
+            )
+
+        # Pylon output: right of footprint
+        if etype == EntityType.PYLON:
+            cells = species.cells
+            max_x = max(c[0] for c in cells)
+            min_y = min(c[1] for c in cells)
+            extras = SingleOutputExtras(
+                output_offset=(max_x + 1, min_y),
             )
 
         recipes.append(Recipe(

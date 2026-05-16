@@ -293,15 +293,11 @@ class UIBase:
         if orch.mode == "io_pick":
             imgui.separator()
             imgui.text_colored(imgui.ImVec4(1, 1, 0, 1), "I/O Port Picking")
-            if orch._io_pick_input is None:
-                imgui.text("Click an adjacent cell to set INPUT")
-            else:
-                imgui.text(f"Input: {orch._io_pick_input}")
-                remaining = orch._io_pick_needed_outputs - len(orch._io_pick_outputs)
-                if remaining > 0:
-                    imgui.text(f"Click {remaining} cell(s) to set OUTPUT(s)")
-                for i, out in enumerate(orch._io_pick_outputs):
-                    imgui.text(f"Output {i+1}: {out}")
+            remaining = orch._io_pick_needed_outputs - len(orch._io_pick_outputs)
+            if remaining > 0:
+                imgui.text(f"Click {remaining} cell(s) to set OUTPUT(s)")
+            for i, out in enumerate(orch._io_pick_outputs):
+                imgui.text(f"Output {i+1}: {out}")
             imgui.text("Right-click or Escape to cancel")
             return  # Don't show other research UI during I/O picking
 

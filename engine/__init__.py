@@ -8,7 +8,7 @@ from .species import Species, ALL_SPECIES, SPECIES_BY_NAME, SPECIES_BY_ID
 from .entity_type import EntityType
 from .cargo import CargoType, CARGO_HUES
 from .recipe import (Recipe, MinoTemplate, BeltExtras, SplitterExtras,
-                     BridgeExtras, create_starting_recipes,
+                     BridgeExtras, SingleOutputExtras, create_starting_recipes,
                      cost_to_cargo_types, SPECIES_NAME_TO_CARGO)
 from .player_state import PlayerState, ResearchState
 from .tick import tick, PYLON_BASE_RADIUS

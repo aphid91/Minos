@@ -12,7 +12,7 @@ from .board import MinoBoard
 from .challenge import Challenge
 from .entity_type import EntityType
 from .recipe import (Recipe, MinoTemplate, BeltExtras, SplitterExtras,
-                     BridgeExtras, _mint_recipe_id)
+                     BridgeExtras, SingleOutputExtras, _mint_recipe_id)
 from .schedule import stats_for_tier
 from .transform import Transform
 
@@ -52,7 +52,7 @@ def mint_recipe(
     challenge: Challenge,
     board: MinoBoard,
     parent_recipe: Recipe,
-    extras: BeltExtras | SplitterExtras | BridgeExtras | None = None,
+    extras: BeltExtras | SplitterExtras | BridgeExtras | SingleOutputExtras | None = None,
 ) -> Recipe:
     """Mint a new recipe from a solved research board.
 
@@ -113,14 +113,17 @@ def mint_recipe(
     new_tier = parent_recipe.tier + 1
     speed, productivity = stats_for_tier(parent_recipe.entity_type, new_tier)
 
-    # Adjust extras offsets to be relative to minos[0]'s world position.
+    # Adjust extras offsets to be relative to minos[0]'s local frame.
     # The tick driver applies offsets via _world_offset(offset, orientation,
-    # entity.minos[0].transform.x, entity.minos[0].transform.y), so the
-    # offsets must be relative to the first mino's position, not the footprint
-    # min corner.
+    # entity.minos[0].transform.x, entity.minos[0].transform.y), which
+    # rotates the offset by the entity's orientation before translating.
+    # So the stored offset must be in the unrotated local frame.
+    # We first subtract mino0's world position (translation), then
+    # inverse-rotate by mino0's orientation to undo the rotation.
     mino0_x = placed_minos[0].transform.x
     mino0_y = placed_minos[0].transform.y
-    adjusted_extras = _adjust_extras(extras, mino0_x, mino0_y) if extras else None
+    mino0_ori = placed_minos[0].transform.orientation
+    adjusted_extras = _adjust_extras(extras, mino0_x, mino0_y, mino0_ori) if extras else None
 
     # Build recipe name
     name = f"{parent_recipe.entity_type.name.capitalize()} T{new_tier}"
@@ -143,37 +146,49 @@ def mint_recipe(
 
 
 def _adjust_extras(
-    extras: BeltExtras | SplitterExtras | BridgeExtras,
+    extras: BeltExtras | SplitterExtras | BridgeExtras | SingleOutputExtras,
     ref_x: int,
     ref_y: int,
-) -> BeltExtras | SplitterExtras | BridgeExtras:
+    ref_ori: int,
+) -> BeltExtras | SplitterExtras | BridgeExtras | SingleOutputExtras:
     """Adjust extras offsets from board coordinates to local coordinates.
 
     The I/O picking phase produces offsets in research-board world coords.
     They need to be translated relative to the mino template origin
-    (ref_x, ref_y).
+    (ref_x, ref_y) and then inverse-rotated by ref_ori so that the
+    tick driver's _world_offset (which rotates by the entity's orientation)
+    reproduces the correct world position.
     """
+    # Inverse rotation: undo orientation to get back to local frame
+    _INV_ROT = [
+        lambda x, y: (x, y),       # inv of 0: identity
+        lambda x, y: (y, -x),      # inv of 1 (CCW): apply CW
+        lambda x, y: (-x, -y),     # inv of 2: 180
+        lambda x, y: (-y, x),      # inv of 3 (CW): apply CCW
+    ]
+    inv = _INV_ROT[ref_ori % 4]
+
+    def _to_local(wx, wy):
+        dx, dy = wx - ref_x, wy - ref_y
+        return inv(dx, dy)
+
     if isinstance(extras, BeltExtras):
         return BeltExtras(
-            input_offset=(extras.input_offset[0] - ref_x,
-                          extras.input_offset[1] - ref_y),
-            output_offset=(extras.output_offset[0] - ref_x,
-                           extras.output_offset[1] - ref_y),
+            output_offset=_to_local(*extras.output_offset),
         )
     elif isinstance(extras, SplitterExtras):
         return SplitterExtras(
-            input_offset=(extras.input_offset[0] - ref_x,
-                          extras.input_offset[1] - ref_y),
             output_offsets=tuple(
-                (ox - ref_x, oy - ref_y)
+                _to_local(ox, oy)
                 for ox, oy in extras.output_offsets
             ),
         )
     elif isinstance(extras, BridgeExtras):
         return BridgeExtras(
-            input_offset=(extras.input_offset[0] - ref_x,
-                          extras.input_offset[1] - ref_y),
-            output_offset=(extras.output_offset[0] - ref_x,
-                           extras.output_offset[1] - ref_y),
+            output_offset=_to_local(*extras.output_offset),
+        )
+    elif isinstance(extras, SingleOutputExtras):
+        return SingleOutputExtras(
+            output_offset=_to_local(*extras.output_offset),
         )
     return extras

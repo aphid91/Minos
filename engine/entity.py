@@ -45,7 +45,7 @@ class Entity:
 
     __slots__ = ('_id', 'minos', 'recipe_id',
                  'entity_type', 'speed', 'productivity',
-                 'update_counter', 'update_count', 'defunct',
+                 'update_counter', 'activation_count', 'defunct',
                  'cargo', 'extras', 'state')
 
     def __init__(self, minos: list[Mino], recipe_id: int | None = None,
@@ -60,7 +60,7 @@ class Entity:
         self.speed: float = speed
         self.productivity: float = productivity
         self.update_counter: float = 0.0
-        self.update_count: int = 0
+        self.activation_count: int = 0
         self.defunct: bool = defunct
         # Cargo + extras (Step 5)
         self.cargo = cargo                      # CargoType | None

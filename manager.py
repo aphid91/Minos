@@ -6,6 +6,7 @@ from recipe_window import RecipeWindow
 import random as _random
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
                     PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
+                    SingleOutputExtras,
                     EntityType, create_starting_recipes, tick,
                     AssemblerState, LabState, cost_to_cargo_types,
                     Species, SPECIES_BY_ID, compute_all_demands)
@@ -80,9 +81,8 @@ class Orchestrator:
         # I/O picking mode state (Step 12)
         self._io_pick_footprint: set[tuple[int, int]] | None = None
         self._io_pick_adjacent: set[tuple[int, int]] | None = None
-        self._io_pick_input: tuple[int, int] | None = None
         self._io_pick_outputs: list[tuple[int, int]] = []
-        self._io_pick_needed_outputs: int = 0  # 1 for belt, 2 for splitter
+        self._io_pick_needed_outputs: int = 0  # 1 for belt/bridge/drill/pylon, 2 for splitter
 
         # Camera state saved per board mode
         self._game_camera_state: tuple[float, float, float] = (0.5, 0.5, 1.0)
@@ -126,9 +126,13 @@ class Orchestrator:
         return None
 
     def _select_entity(self, entity_id: int) -> bool:
-        """Remove entity from entity_board and add its minos to selection.
+        """Mark entity as selected: add its minos to the selection overlay.
 
-        Returns True if successful, False if any mino overlaps selection.
+        Entity remains on entity_board (participating in ticks and adjacency).
+        Minos are added to selection board for the visual overlay.
+        Only when move mode is entered are entities removed from entity_board.
+
+        Returns True if successful, False if already selected or invalid.
         White-line minos (species=None) are immovable and cannot be selected.
         """
         entity = self.entity_board._entities.get(entity_id)
@@ -137,30 +141,35 @@ class Orchestrator:
         # White-line minos are immovable
         if all(m.species is None for m in entity.minos):
             return False
+        if entity_id in self._selected_entities:
+            return False  # Already selected
         if any(self._mino_overlaps_selection(m) for m in entity.minos):
             return False
-        removed = self.entity_board.remove(entity_id)
-        if removed is None:
-            return False
-        for mino in removed.minos:
+        # Add minos to selection board for visual overlay
+        for mino in entity.minos:
             self.selection.add(mino)
-        self._selected_entities[removed.id] = removed
+        self._selected_entities[entity_id] = entity
         return True
 
     def _deselect_entity(self, entity: Entity) -> bool:
-        """Remove entity's minos from selection and place entity back on board.
+        """Remove entity from selection.
 
-        Returns True if placed successfully, False if conflict (minos stay selected).
+        Removes minos from selection board. If entity is not on entity_board
+        (e.g. after a conflicted move), tries to place it back.
+
+        Returns True if entity is deselected, False if conflict prevents it.
         """
         for mino in entity.minos:
             self.selection.remove(mino)
-        if self.entity_board.add(entity):
-            del self._selected_entities[entity.id]
-            return True
-        # Conflict: put minos back in selection
-        for mino in entity.minos:
-            self.selection.add(mino)
-        return False
+        # If entity is not on entity_board (removed during move mode), try to place back
+        if entity.id not in self.entity_board._entities:
+            if not self.entity_board.add(entity):
+                # Conflict: put minos back on selection, remain selected
+                for mino in entity.minos:
+                    self.selection.add(mino)
+                return False
+        del self._selected_entities[entity.id]
+        return True
 
     # ── Event handlers (called from viewport / UI callbacks) ──────
 
@@ -220,7 +229,15 @@ class Orchestrator:
             else:
                 vp_mouse = self.viewport.viewport_mouse
                 ax, ay = self._screen_to_grid(vp_mouse)
-            self.selection.rotate(ax, ay, direction)
+            # If in select mode, temporarily enter/exit move mode so that
+            # entities are removed from entity_board before rotation and
+            # re-added (if non-conflicting) afterward.
+            if self.mode == "select":
+                self._enter_move_mode((ax, ay))
+                self.selection.rotate(ax, ay, direction)
+                self._exit_move_mode()
+            else:
+                self.selection.rotate(ax, ay, direction)
             return
 
         # Delete selection: works whenever selection is non-empty (not in place mode)
@@ -316,9 +333,10 @@ class Orchestrator:
                 self._select_entity(eid)
 
     def _deselect_all(self):
-        """Try to place all selected entities back onto the board.
+        """Deselect all entities, removing them from the selection overlay.
 
-        Entities that can't be placed (overlap conflict) remain selected.
+        If an entity is not on the entity_board (e.g. after a conflicted move),
+        tries to place it back. Entities that can't be placed remain selected.
         """
         for entity in list(self._selected_entities.values()):
             self._deselect_entity(entity)
@@ -335,11 +353,24 @@ class Orchestrator:
     def _select_right_down(self, vp_mouse: tuple[float, float]):
         if len(self.selection) == 0:
             return
-        self.anchor_cell = self._screen_to_grid(vp_mouse)
-        self.last_mouse_cell = self.anchor_cell
-        self.mode = "move"
+        anchor = self._screen_to_grid(vp_mouse)
+        self._enter_move_mode(anchor)
 
     # ── Move mode handlers ────────────────────────────────────────
+
+    def _enter_move_mode(self, anchor: tuple[int, int]):
+        """Enter move mode: remove selected entities from entity_board.
+
+        Entities are already on the selection board for visual overlay.
+        Now we remove them from entity_board so they can be freely moved
+        without spatial conflicts during the move.
+        """
+        for entity in self._selected_entities.values():
+            if entity.id in self.entity_board._entities:
+                self.entity_board.remove(entity.id)
+        self.anchor_cell = anchor
+        self.last_mouse_cell = anchor
+        self.mode = "move"
 
     def _move_right_down(self):
         """Exit move mode. Selection stays intact — user deselects manually."""
@@ -348,6 +379,9 @@ class Orchestrator:
     def _delete_selection(self):
         """Delete all selected entities, returning recipe-based ones to inventory."""
         for entity in self._selected_entities.values():
+            # Remove from entity_board if still on it (selected but not moved)
+            if entity.id in self.entity_board._entities:
+                self.entity_board.remove(entity.id)
             if self.board_mode == "game" and entity.recipe_id is not None:
                 self.player_state.add_to_inventory(entity.recipe_id)
             for mino in entity.minos:
@@ -359,6 +393,24 @@ class Orchestrator:
             self._exit_move_mode()
 
     def _exit_move_mode(self):
+        """Exit move mode: try to place moved entities back on entity_board.
+
+        Entities that can be placed back are put on both boards (entity_board
+        for ticking + selection board for overlay). Conflicted entities stay
+        only on selection board.
+        """
+        for entity in list(self._selected_entities.values()):
+            # Remove from selection to test placement
+            for mino in entity.minos:
+                self.selection.remove(mino)
+            if self.entity_board.add(entity):
+                # Success: re-add to selection for visual overlay
+                for mino in entity.minos:
+                    self.selection.add(mino)
+            else:
+                # Conflict: stays on selection only (not on entity_board)
+                for mino in entity.minos:
+                    self.selection.add(mino)
         self.mode = "select"
         self.anchor_cell = None
         self.last_mouse_cell = None
@@ -468,9 +520,10 @@ class Orchestrator:
     # ── Port visualization ──────────────────────────────────────
 
     def _compute_port_cells(self):
-        """Compute I/O port world positions for single-entity selection.
+        """Compute output port world positions for single-entity selection.
 
         Returns (input_ports, output_ports) where each is a list of (x, y).
+        input_ports is always empty (input ports have been removed).
         Empty lists if not exactly one entity selected or entity has no ports.
         """
         if len(self._selected_entities) != 1:
@@ -485,27 +538,23 @@ class Orchestrator:
         wx, wy = mino.transform.x, mino.transform.y
         orientation = mino.transform.orientation
 
-        input_ports = []
         output_ports = []
 
         if isinstance(extras, BeltExtras):
-            ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
-            input_ports.append((ix, iy))
             ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
             output_ports.append((ox, oy))
         elif isinstance(extras, SplitterExtras):
-            ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
-            input_ports.append((ix, iy))
             for offset in extras.output_offsets:
                 ox, oy = _world_offset(offset, orientation, wx, wy)
                 output_ports.append((ox, oy))
         elif isinstance(extras, BridgeExtras):
-            ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
-            input_ports.append((ix, iy))
+            ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+            output_ports.append((ox, oy))
+        elif isinstance(extras, SingleOutputExtras):
             ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
             output_ports.append((ox, oy))
 
-        return input_ports, output_ports
+        return [], output_ports
 
     # ── Pylon radius overlay ───────────────────────────────────
 
@@ -755,10 +804,11 @@ class Orchestrator:
         parent = self._research_parent_recipe
 
         if parent.entity_type in (EntityType.BELT, EntityType.SPLITTER,
-                                   EntityType.BRIDGE):
+                                   EntityType.BRIDGE, EntityType.DRILL,
+                                   EntityType.PYLON):
             self._enter_io_pick_mode()
         else:
-            # Assembler, Drill, Lab, Pylon: no I/O extras needed
+            # Assembler, Lab: no I/O extras needed
             self._finalize_mint(None)
 
     def _finalize_mint(self, extras):
@@ -794,65 +844,60 @@ class Orchestrator:
     # ── I/O picking mode (Step 12) ──────────────────────────────
 
     def _enter_io_pick_mode(self):
-        """Enter I/O picking mode after challenge validation for belt/splitter."""
+        """Enter I/O picking mode after challenge validation.
+
+        Only output ports are picked. Applies to belt, splitter, bridge,
+        drill, and pylon entity types.
+        """
         footprint = compute_footprint(self.board)
         adjacent = compute_adjacent_cells(
             footprint, self.board.width, self.board.height)
 
         self._io_pick_footprint = footprint
         self._io_pick_adjacent = adjacent
-        self._io_pick_input = None
         self._io_pick_outputs = []
 
         parent = self._research_parent_recipe
         if parent.entity_type == EntityType.SPLITTER:
             self._io_pick_needed_outputs = 2
-        else:  # BELT or BRIDGE
+        else:  # BELT, BRIDGE, DRILL, PYLON
             self._io_pick_needed_outputs = 1
 
         self.mode = "io_pick"
 
     def _io_pick_click(self, vp_mouse):
-        """Handle a click during I/O picking mode."""
+        """Handle a click during I/O picking mode — picks output port(s)."""
         cell = self._screen_to_grid(vp_mouse)
 
         if self._io_pick_adjacent is None or cell not in self._io_pick_adjacent:
             return  # Clicked outside valid adjacent cells
 
-        if self._io_pick_input is None:
-            # First click: set input port
-            self._io_pick_input = cell
-        else:
-            # Subsequent clicks: set output port(s)
-            if cell == self._io_pick_input:
-                return  # Can't reuse input cell as output
-            if cell in self._io_pick_outputs:
-                return  # Already picked this cell
-            self._io_pick_outputs.append(cell)
+        if cell in self._io_pick_outputs:
+            return  # Already picked this cell
+        self._io_pick_outputs.append(cell)
 
-        # Check if all ports are picked
-        if (self._io_pick_input is not None
-                and len(self._io_pick_outputs) >= self._io_pick_needed_outputs):
+        # Check if all output ports are picked
+        if len(self._io_pick_outputs) >= self._io_pick_needed_outputs:
             self._finish_io_pick()
 
     def _finish_io_pick(self):
-        """All I/O ports picked — build extras and mint the recipe."""
+        """All output ports picked — build extras and mint the recipe."""
         parent = self._research_parent_recipe
-        inp = self._io_pick_input
 
         if parent.entity_type == EntityType.BELT:
             extras = BeltExtras(
-                input_offset=inp,
                 output_offset=self._io_pick_outputs[0],
             )
         elif parent.entity_type == EntityType.SPLITTER:
             extras = SplitterExtras(
-                input_offset=inp,
                 output_offsets=tuple(self._io_pick_outputs),
             )
         elif parent.entity_type == EntityType.BRIDGE:
             extras = BridgeExtras(
-                input_offset=inp,
+                output_offset=self._io_pick_outputs[0],
+            )
+        elif parent.entity_type in (EntityType.DRILL, EntityType.PYLON):
+            extras = SingleOutputExtras(
                 output_offset=self._io_pick_outputs[0],
             )
         else:
@@ -865,7 +910,6 @@ class Orchestrator:
         """Exit I/O picking mode without minting."""
         self._io_pick_footprint = None
         self._io_pick_adjacent = None
-        self._io_pick_input = None
         self._io_pick_outputs = []
         self._io_pick_needed_outputs = 0
         self.mode = "select"
@@ -914,13 +958,21 @@ class Orchestrator:
 
     # ── Tick control ─────────────────────────────────────────────
 
-    def step_tick(self):
-        """Advance the simulation by one tick."""
-        _fired, produced, researched = tick(self.entity_board)
+    def _step_game_tick(self):
+        """Advance the game board simulation by one tick.
+
+        Always ticks the game entity board, regardless of which board
+        mode is active (game board continues running during research).
+        """
+        _fired, produced, researched = tick(self._game_entity_board)
         for recipe_id in produced:
             self.player_state.add_to_inventory(recipe_id)
         for recipe_id in researched:
             self.player_state.award_research_progress(recipe_id)
+
+    def step_tick(self):
+        """Manual tick advancement (Board Info button). Ticks the game board."""
+        self._step_game_tick()
 
     # ── Per-frame update ──────────────────────────────────────────
 
@@ -939,9 +991,7 @@ class Orchestrator:
         # If the down position was on a selected mino, enter drag-to-move
         if self.down_on_selected:
             anchor = self._screen_to_grid(self.mouse_down_pos)
-            self.anchor_cell = anchor
-            self.last_mouse_cell = anchor
-            self.mode = "move"
+            self._enter_move_mode(anchor)
             self.drag_move = True
             self.down_on_selected = False
             self.mouse_down_pos = None
@@ -984,9 +1034,9 @@ class Orchestrator:
             self.last_mouse_cell = current_cell
 
     def frame(self, dt):
-        # Tick only in game mode
-        if self.board_mode == "game" and not self.paused:
-            self.step_tick()
+        # Game board always ticks when unpaused, even during research
+        if not self.paused:
+            self._step_game_tick()
 
         # Camera input handling
         viewport_focused = self.viewport.viewport_focused
@@ -1018,10 +1068,8 @@ class Orchestrator:
         # Compute port cells for single-entity selection
         input_ports, output_ports = self._compute_port_cells()
 
-        # I/O pick mode: show picked ports via port overlay, adjacent cells via demand overlay
+        # I/O pick mode: show picked output ports via port overlay
         if self.mode == "io_pick":
-            if self._io_pick_input is not None:
-                input_ports = [self._io_pick_input]
             output_ports = list(self._io_pick_outputs)
 
         # Compute pylon radius overlay for single-pylon selection
@@ -1035,10 +1083,7 @@ class Orchestrator:
         # I/O pick mode: highlight unpicked adjacent cells via demand indicators
         if self.mode == "io_pick" and self._io_pick_adjacent is not None:
             io_indicators = []
-            picked = set()
-            if self._io_pick_input is not None:
-                picked.add(self._io_pick_input)
-            picked.update(self._io_pick_outputs)
+            picked = set(self._io_pick_outputs)
             for x, y in self._io_pick_adjacent:
                 if (x, y) not in picked and len(io_indicators) < 32:
                     io_indicators.append((float(x) + 0.5, float(y) + 0.5, 0.5))

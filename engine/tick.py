@@ -22,16 +22,9 @@ if TYPE_CHECKING:
 # ── Intent dataclasses ────────────────────────────────────────────
 
 @dataclass
-class PullCargoIntent:
-    """Belt/splitter/bridge wants to pull cargo from source into itself."""
-    source_id: int    # entity to pull cargo from
-    target_id: int    # the pulling entity (belt itself)
-
-
-@dataclass
 class PushCargoIntent:
-    """Belt/splitter/bridge wants to push its cargo to target."""
-    source_id: int    # the pushing entity (belt itself)
+    """Entity wants to push its cargo to target."""
+    source_id: int    # the pushing entity
     target_id: int    # entity to push cargo to
 
 
@@ -104,28 +97,19 @@ def _sync_cargo_visual(entity, mino_board):
 # ── Belt behavior ─────────────────────────────────────────────────
 
 def _compute_belt_intent(entity, entity_board):
-    """Compute a belt's intent: pull when empty, push when full."""
+    """Compute a belt's intent: push to output when carrying cargo."""
     extras = entity.extras
-    if extras is None:
+    if extras is None or entity.cargo is None:
         return None
 
-    # Get world origin and orientation from the first mino
     mino = entity.minos[0]
     wx, wy = mino.transform.x, mino.transform.y
     orientation = mino.transform.orientation
 
-    if entity.cargo is None:
-        # Try to pull from input
-        ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
-        source = entity_board.entity_at(ix, iy)
-        if source is not None and source.cargo is not None:
-            return PullCargoIntent(source_id=source.id, target_id=entity.id)
-    else:
-        # Try to push to output
-        ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
-        target = entity_board.entity_at(ox, oy)
-        if target is not None and _can_accept_push(target):
-            return PushCargoIntent(source_id=entity.id, target_id=target.id)
+    ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+    target = entity_board.entity_at(ox, oy)
+    if target is not None and _can_accept_push(target):
+        return PushCargoIntent(source_id=entity.id, target_id=target.id)
 
     return None
 
@@ -133,33 +117,25 @@ def _compute_belt_intent(entity, entity_board):
 # ── Splitter behavior ────────────────────────────────────────────
 
 def _compute_splitter_intent(entity, entity_board):
-    """Compute a splitter's intent: pull when empty, round-robin push when full.
+    """Compute a splitter's intent: round-robin push to outputs when carrying cargo.
 
     Does NOT fall through to the next output if the selected output is
     blocked — round-robin discipline per spec Section 5.2.
     """
     extras = entity.extras
-    if extras is None:
+    if extras is None or entity.cargo is None:
         return None
 
     mino = entity.minos[0]
     wx, wy = mino.transform.x, mino.transform.y
     orientation = mino.transform.orientation
 
-    if entity.cargo is None:
-        # Pull from input (same as belt)
-        ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
-        source = entity_board.entity_at(ix, iy)
-        if source is not None and source.cargo is not None:
-            return PullCargoIntent(source_id=source.id, target_id=entity.id)
-    else:
-        # Round-robin output selection
-        output_index = entity.update_count % len(extras.output_offsets)
-        offset = extras.output_offsets[output_index]
-        ox, oy = _world_offset(offset, orientation, wx, wy)
-        target = entity_board.entity_at(ox, oy)
-        if target is not None and _can_accept_push(target):
-            return PushCargoIntent(source_id=entity.id, target_id=target.id)
+    output_index = entity.activation_count % len(extras.output_offsets)
+    offset = extras.output_offsets[output_index]
+    ox, oy = _world_offset(offset, orientation, wx, wy)
+    target = entity_board.entity_at(ox, oy)
+    if target is not None and _can_accept_push(target):
+        return PushCargoIntent(source_id=entity.id, target_id=target.id)
 
     return None
 
@@ -167,29 +143,23 @@ def _compute_splitter_intent(entity, entity_board):
 # ── Bridge behavior ──────────────────────────────────────────────
 
 def _compute_bridge_intent(entity, entity_board):
-    """Compute a bridge's intent: identical to belt (pull/push).
+    """Compute a bridge's intent: push to output when carrying cargo.
 
     The "teleport" is emergent: the bridge has one cargo slot and its I/O
     offsets span the gap between its two mino components.
     """
     extras = entity.extras
-    if extras is None:
+    if extras is None or entity.cargo is None:
         return None
 
     mino = entity.minos[0]
     wx, wy = mino.transform.x, mino.transform.y
     orientation = mino.transform.orientation
 
-    if entity.cargo is None:
-        ix, iy = _world_offset(extras.input_offset, orientation, wx, wy)
-        source = entity_board.entity_at(ix, iy)
-        if source is not None and source.cargo is not None:
-            return PullCargoIntent(source_id=source.id, target_id=entity.id)
-    else:
-        ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
-        target = entity_board.entity_at(ox, oy)
-        if target is not None and _can_accept_push(target):
-            return PushCargoIntent(source_id=entity.id, target_id=target.id)
+    ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+    target = entity_board.entity_at(ox, oy)
+    if target is not None and _can_accept_push(target):
+        return PushCargoIntent(source_id=entity.id, target_id=target.id)
 
     return None
 
@@ -197,13 +167,25 @@ def _compute_bridge_intent(entity, entity_board):
 # ── Drill behavior ──────────────────────────────────────────────
 
 def _compute_drill_intent(entity, entity_board):
-    """Compute a drill's intent: produce ore into self when empty.
+    """Compute a drill's intent: produce ore when empty, push to output when full.
 
     If cargo is None and footprint covers ore cells, extract one unit.
-    If multiple ore colors under footprint, pick via update_count % len(distinct).
+    If multiple ore colors under footprint, pick via activation_count % len(distinct).
     Ore is not consumed — patches are infinite per spec.
+    If cargo is not None and has an output port, push to output.
     """
     if entity.cargo is not None:
+        # Has cargo: try to push to output port
+        extras = entity.extras
+        if extras is None:
+            return None
+        mino = entity.minos[0]
+        wx, wy = mino.transform.x, mino.transform.y
+        orientation = mino.transform.orientation
+        ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+        target = entity_board.entity_at(ox, oy)
+        if target is not None and _can_accept_push(target):
+            return PushCargoIntent(source_id=entity.id, target_id=target.id)
         return None
 
     # Collect distinct ore types under footprint
@@ -220,15 +202,26 @@ def _compute_drill_intent(entity, entity_board):
 
     # Pick ore type deterministically
     sorted_ores = sorted(ore_types)
-    chosen = sorted_ores[entity.update_count % len(sorted_ores)]
+    chosen = sorted_ores[entity.activation_count % len(sorted_ores)]
     return SelfProduceIntent(entity_id=entity.id, cargo_type=chosen)
 
 
 # ── Pylon behavior ──────────────────────────────────────────────
 
 def _compute_pylon_intent(entity, entity_board):
-    """Compute a pylon's intent: produce ELECTRON into self when empty."""
+    """Compute a pylon's intent: produce ELECTRON when empty, push to output when full."""
     if entity.cargo is not None:
+        # Has cargo: try to push to output port
+        extras = entity.extras
+        if extras is None:
+            return None
+        mino = entity.minos[0]
+        wx, wy = mino.transform.x, mino.transform.y
+        orientation = mino.transform.orientation
+        ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
+        target = entity_board.entity_at(ox, oy)
+        if target is not None and _can_accept_push(target):
+            return PushCargoIntent(source_id=entity.id, target_id=target.id)
         return None
     return SelfProduceIntent(entity_id=entity.id, cargo_type=CargoType.ELECTRON)
 
@@ -372,27 +365,25 @@ def _is_powered(entity, powered_cells):
 def _resolve_conflicts(intents, entity_board):
     """Group intents by contested resource and resolve conflicts.
 
-    Pull intents contest the source entity (multiple entities pulling
-    from the same source).  Push intents contest the target entity
-    (multiple entities pushing to the same target).
+    ConsumeCargoIntents contest the source entity (multiple assemblers
+    consuming from the same source).  PushCargoIntents contest the target
+    entity (multiple entities pushing to the same target).
 
     For each conflict group with N > 1 bidders, bidders are sorted by
     entity ID (determinism) and the winner is picked via
-    contested_entity.update_count % N.
+    contested_entity.activation_count % N.
 
     Returns a list of (entity, intent) tuples — winning intents only.
     """
     from collections import defaultdict
 
-    pull_groups = defaultdict(list)   # source_id -> [(entity, intent), ...]
-    push_groups = defaultdict(list)   # target_id -> [(entity, intent), ...]
-    passthrough = []                  # intents with no conflict (SelfProduceIntent)
+    consume_groups = defaultdict(list)  # source_id -> [(entity, intent), ...]
+    push_groups = defaultdict(list)     # target_id -> [(entity, intent), ...]
+    passthrough = []                    # intents with no conflict (SelfProduceIntent)
 
     for entity, intent in intents:
-        if isinstance(intent, PullCargoIntent):
-            pull_groups[intent.source_id].append((entity, intent))
-        elif isinstance(intent, ConsumeCargoIntent):
-            pull_groups[intent.source_id].append((entity, intent))
+        if isinstance(intent, ConsumeCargoIntent):
+            consume_groups[intent.source_id].append((entity, intent))
         elif isinstance(intent, PushCargoIntent):
             push_groups[intent.target_id].append((entity, intent))
         else:
@@ -400,14 +391,14 @@ def _resolve_conflicts(intents, entity_board):
 
     resolved = []
 
-    for source_id, bidders in pull_groups.items():
+    for source_id, bidders in consume_groups.items():
         if len(bidders) == 1:
             resolved.append(bidders[0])
         else:
             bidders.sort(key=lambda pair: pair[0].id)
             source = entity_board._entities.get(source_id)
             if source is not None:
-                winner_idx = source.update_count % len(bidders)
+                winner_idx = source.activation_count % len(bidders)
                 resolved.append(bidders[winner_idx])
 
     for target_id, bidders in push_groups.items():
@@ -417,7 +408,7 @@ def _resolve_conflicts(intents, entity_board):
             bidders.sort(key=lambda pair: pair[0].id)
             target = entity_board._entities.get(target_id)
             if target is not None:
-                winner_idx = target.update_count % len(bidders)
+                winner_idx = target.activation_count % len(bidders)
                 resolved.append(bidders[winner_idx])
 
     resolved.extend(passthrough)
@@ -489,6 +480,7 @@ def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
                 and entity.state.remaining_cost):
             if all(v <= 0 for v in entity.state.remaining_cost.values()):
                 recipe_id = entity.state.target_recipe_id
+                entity.activation_count += 1
                 # Check for adjacent idle labs with matching target recipe
                 adj_labs = sorted(
                     [adj for adj in _adjacent_entities(entity, entity_board)
@@ -500,18 +492,15 @@ def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
                 )
                 if adj_labs:
                     # Activate one lab via round-robin; output is consumed
-                    chosen = adj_labs[entity.update_count % len(adj_labs)]
+                    chosen = adj_labs[entity.activation_count % len(adj_labs)]
                     chosen.state.idle = False
+                    chosen.activation_count += 1
                 else:
                     # No matching lab — output goes to player inventory
                     produced_recipe_ids.append(recipe_id)
 
                 # Reset remaining_cost for next production cycle
                 entity.state.remaining_cost = dict(entity.state.cost_template)
-
-    # Post-apply: increment update_count for all entities that fired
-    for entity in fired:
-        entity.update_count += 1
 
     # Increment global tick counter
     entity_board.tick_count += 1
@@ -551,6 +540,7 @@ def _apply_intent(intent, entity, entity_board, research_recipe_ids=None):
         e = entity_board._entities.get(intent.entity_id)
         if e is not None and e.cargo is None:
             e.cargo = intent.cargo_type
+            e.activation_count += 1
             _sync_cargo_visual(e, entity_board.mino_board)
         return
 
@@ -573,7 +563,7 @@ def _apply_intent(intent, entity, entity_board, research_recipe_ids=None):
         assembler.state.remaining_cost[cargo_key] = remaining - 1
         return
 
-    if isinstance(intent, (PullCargoIntent, PushCargoIntent)):
+    if isinstance(intent, PushCargoIntent):
         source = entity_board._entities.get(intent.source_id)
         target = entity_board._entities.get(intent.target_id)
         if source is None or target is None:
@@ -582,6 +572,7 @@ def _apply_intent(intent, entity, entity_board, research_recipe_ids=None):
         if source.cargo is not None and target.cargo is None:
             target.cargo = source.cargo
             source.cargo = None
+            target.activation_count += 1
             # Sync visuals for both entities
             mb = entity_board.mino_board
             _sync_cargo_visual(source, mb)
