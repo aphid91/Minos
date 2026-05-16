@@ -189,7 +189,10 @@ class Orchestrator:
 
         elif self.mode == "move":
             if button == glfw.MOUSE_BUTTON_LEFT:
-                if action == glfw.RELEASE and self.drag_move:
+                if action == glfw.PRESS and not self.drag_move:
+                    # Left-click in persistent move mode: stamp clones onto board
+                    self._clone_selection_to_board()
+                elif action == glfw.RELEASE and self.drag_move:
                     # End drag-initiated move: minos stay selected
                     self._exit_move_mode()
             elif button == glfw.MOUSE_BUTTON_RIGHT:
@@ -243,6 +246,14 @@ class Orchestrator:
         # Delete selection: works whenever selection is non-empty (not in place mode)
         if key == glfw.KEY_X and len(self.selection) > 0 and self.mode != "place":
             self._delete_selection()
+            return
+
+        # Q key: pipette / clone / stamp
+        if key == glfw.KEY_Q and self.mode in ("select", "place"):
+            self._handle_pipette()
+            return
+        if key == glfw.KEY_Q and self.mode == "move":
+            self._clone_selection_to_board()
 
     def on_scroll(self, yoffset: float):
         """Zoom centered on cursor."""
@@ -416,7 +427,165 @@ class Orchestrator:
         self.last_mouse_cell = None
         self.drag_move = False
 
+    # ── Pipette / clone (Q key) ──────────────────────────────────
+
+    def _handle_pipette(self):
+        """Q key handler: clone selection, pipette board entity, or clear."""
+        vp_mouse = self.viewport.viewport_mouse
+        cell = self._screen_to_grid(vp_mouse)
+        cx, cy = cell
+
+        # Determine what the cursor is over
+        sel_id = 0
+        board_id = 0
+        if 0 <= cx < self.board.width and 0 <= cy < self.board.height:
+            sel_id = int(self.selection._grid[cx, cy])
+            board_id = int(self.board._grid[cx, cy])
+
+        if sel_id != 0 and self._selected_entities:
+            # Case A: cursor over a selected entity while entities are selected
+            self._pipette_clone_selection()
+        elif board_id != 0:
+            # Case B: cursor over an unselected board entity
+            entity_id = self.entity_board.entity_for_mino(board_id)
+            if entity_id is not None:
+                entity = self.entity_board._entities.get(entity_id)
+                if entity is not None:
+                    self._pipette_from_board(entity)
+        else:
+            # Case C: empty space or out of bounds
+            self._pipette_empty()
+
+    def _pipette_clone_selection(self):
+        """Clone the selection: deselect originals onto board, fill selection with clones."""
+        entities_to_clone = list(self._selected_entities.values())
+
+        for entity in entities_to_clone:
+            recipe_id = entity.recipe_id
+            if recipe_id is None:
+                continue
+
+            # Check inventory (skip in research mode)
+            if self.board_mode == "game":
+                if not self.player_state.can_place(recipe_id):
+                    continue
+
+            # Consume from inventory (game mode only)
+            if self.board_mode == "game":
+                self.player_state.consume(recipe_id)
+
+            # Try to deselect the original entity onto the board
+            if not self._deselect_entity(entity):
+                # Conflict: refund inventory and skip
+                if self.board_mode == "game":
+                    self.player_state.add_to_inventory(recipe_id)
+                continue
+
+            # Create a clone from the recipe, then copy world transforms
+            recipe = self.player_state.recipes[recipe_id]
+            clone = self._create_entity_from_recipe(recipe)
+            for orig_mino, clone_mino in zip(entity.minos, clone.minos):
+                clone_mino.transform.x = orig_mino.transform.x
+                clone_mino.transform.y = orig_mino.transform.y
+                clone_mino.transform.orientation = orig_mino.transform.orientation
+
+            # Add clone to selection
+            for mino in clone.minos:
+                self.selection.add(mino)
+            self._selected_entities[clone.id] = clone
+
+    def _clone_selection_to_board(self):
+        """Clone the current selection onto the board without modifying selection.
+
+        For each selected entity with a recipe, creates a copy at the same
+        position and tries to place it on the entity board. Consumes inventory
+        in game mode. Entities that fail to place (collision) are discarded.
+
+        This is the core clone operation used by both Q-in-move-mode and
+        left-click-in-move-mode. The selection itself is untouched so the
+        player can continue moving and cloning.
+        """
+        for entity in list(self._selected_entities.values()):
+            recipe_id = entity.recipe_id
+            if recipe_id is None:
+                continue
+
+            # Check inventory (skip in research mode)
+            if self.board_mode == "game":
+                if not self.player_state.can_place(recipe_id):
+                    continue
+
+            # Create a clone with copied transforms
+            recipe = self.player_state.recipes[recipe_id]
+            clone = self._create_entity_from_recipe(recipe)
+            for orig_mino, clone_mino in zip(entity.minos, clone.minos):
+                clone_mino.transform.x = orig_mino.transform.x
+                clone_mino.transform.y = orig_mino.transform.y
+                clone_mino.transform.orientation = orig_mino.transform.orientation
+
+            # Try to place on entity board
+            if self.entity_board.add(clone):
+                if self.board_mode == "game":
+                    self.player_state.consume(recipe_id)
+            else:
+                # Collision: discard the clone
+                for mino in clone.minos:
+                    mino.release()
+                clone.release()
+
+    def _pipette_from_board(self, entity: Entity):
+        """Pipette: pick up the recipe of a board entity and enter place mode."""
+        recipe_id = entity.recipe_id
+        if recipe_id is None:
+            return
+
+        # Clean up current state
+        if self.mode == "place":
+            self._place_cancel()
+        if self._selected_entities:
+            self._deselect_all()
+            if self._selected_entities:
+                self._delete_selection()
+
+        self.enter_place_mode(recipe_id)
+
+    def _pipette_empty(self):
+        """Pipette on empty space: cancel placement, deselect/delete remaining."""
+        if self.mode == "place":
+            self._place_cancel()
+        if self._selected_entities:
+            self._deselect_all()
+            if self._selected_entities:
+                self._delete_selection()
+
     # ── Placement mode ─────────────────────────────────────────────
+
+    def _create_entity_from_recipe(self, recipe, cx: int = 0, cy: int = 0) -> Entity:
+        """Create a new Entity from a recipe at world position (cx, cy).
+
+        Minos are placed at recipe-local offsets relative to (cx, cy).
+        """
+        minos = []
+        for mt in recipe.minos:
+            m = Mino(mt.species, Transform(
+                mt.local_transform.x + cx,
+                mt.local_transform.y + cy,
+                mt.local_transform.orientation,
+            ))
+            minos.append(m)
+
+        if recipe.entity_type == EntityType.ASSEMBLER:
+            state = AssemblerState()
+        elif recipe.entity_type == EntityType.LAB:
+            state = LabState()
+        else:
+            state = None
+        return Entity(minos, recipe_id=recipe.id,
+                      entity_type=recipe.entity_type,
+                      speed=recipe.speed,
+                      productivity=recipe.productivity,
+                      extras=recipe.extras,
+                      state=state)
 
     def enter_place_mode(self, recipe_id: int):
         """Enter placement mode for the given recipe. Called by InventoryWindow."""
@@ -433,31 +602,10 @@ class Orchestrator:
 
         recipe = self.player_state.recipes[recipe_id]
 
-        # Build ghost minos at cursor position
+        # Build ghost at cursor position
         vp_mouse = self.viewport.viewport_mouse
         cx, cy = self._screen_to_grid(vp_mouse)
-
-        minos = []
-        for mt in recipe.minos:
-            m = Mino(mt.species, Transform(
-                mt.local_transform.x + cx,
-                mt.local_transform.y + cy,
-                mt.local_transform.orientation,
-            ))
-            minos.append(m)
-
-        if recipe.entity_type == EntityType.ASSEMBLER:
-            state = AssemblerState()
-        elif recipe.entity_type == EntityType.LAB:
-            state = LabState()
-        else:
-            state = None
-        ghost = Entity(minos, recipe_id=recipe.id,
-                       entity_type=recipe.entity_type,
-                       speed=recipe.speed,
-                       productivity=recipe.productivity,
-                       extras=recipe.extras,
-                       state=state)
+        ghost = self._create_entity_from_recipe(recipe, cx, cy)
 
         # Place ghost minos on selection board for rendering
         for mino in ghost.minos:
@@ -469,7 +617,8 @@ class Orchestrator:
         self.mode = "place"
 
     def _place_confirm(self):
-        """Try to place the ghost entity on the board."""
+        """Try to place the ghost entity on the board. On success, spawn a new
+        ghost for continuous placement (until inventory runs out or cancelled)."""
         ghost = self._place_entity
 
         # Remove from selection board
@@ -477,18 +626,40 @@ class Orchestrator:
             self.selection.remove(mino)
 
         # Try to add to entity board
-        if self.entity_board.add(ghost):
-            if self.board_mode == "game" and self._place_recipe_id is not None:
-                self.player_state.consume(self._place_recipe_id)
+        if not self.entity_board.add(ghost):
+            # Collision: put minos back on selection, stay in place mode
+            for mino in ghost.minos:
+                self.selection.add(mino)
+            return
+
+        # Successfully placed — consume inventory in game mode
+        if self.board_mode == "game" and self._place_recipe_id is not None:
+            self.player_state.consume(self._place_recipe_id)
+
+        # Continuous placement: try to spawn a new ghost
+        recipe_id = self._place_recipe_id
+        research_species = self._research_place_species
+
+        if research_species is not None:
+            # Research mode single-mino: always continue
+            self._spawn_next_ghost_research(research_species, template=ghost)
+        elif recipe_id is not None:
+            if self.board_mode == "research" or self.player_state.can_place(recipe_id):
+                self._spawn_next_ghost_recipe(recipe_id, template=ghost)
+            else:
+                # Out of stock — exit place mode
+                self._place_entity = None
+                self._place_recipe_id = None
+                self._research_place_species = None
+                self.last_mouse_cell = None
+                self.mode = "select"
+        else:
+            # No recipe, no species — exit cleanly
             self._place_entity = None
             self._place_recipe_id = None
             self._research_place_species = None
             self.last_mouse_cell = None
             self.mode = "select"
-        else:
-            # Collision: put minos back on selection, stay in place mode
-            for mino in ghost.minos:
-                self.selection.add(mino)
 
     def _place_cancel(self):
         """Cancel placement, release ghost resources."""
@@ -502,6 +673,44 @@ class Orchestrator:
         self._research_place_species = None
         self.last_mouse_cell = None
         self.mode = "select"
+
+    def _spawn_next_ghost_recipe(self, recipe_id: int, template: Entity | None = None):
+        """Create a new ghost entity for continuous recipe-based placement.
+
+        If template is provided, copy its mino transforms (preserving rotation).
+        Otherwise create from recipe defaults at cursor position.
+        """
+        recipe = self.player_state.recipes[recipe_id]
+        vp_mouse = self.viewport.viewport_mouse
+        cx, cy = self._screen_to_grid(vp_mouse)
+        ghost = self._create_entity_from_recipe(recipe, cx, cy)
+        if template is not None and len(template.minos) == len(ghost.minos):
+            # Copy transforms from template, rebased to cursor position
+            ref = template.minos[0].transform
+            for tmpl_mino, new_mino in zip(template.minos, ghost.minos):
+                new_mino.transform.x = cx + (tmpl_mino.transform.x - ref.x)
+                new_mino.transform.y = cy + (tmpl_mino.transform.y - ref.y)
+                new_mino.transform.orientation = tmpl_mino.transform.orientation
+        for mino in ghost.minos:
+            self.selection.add(mino)
+        self._place_entity = ghost
+        self.last_mouse_cell = (cx, cy)
+
+    def _spawn_next_ghost_research(self, species, template: Entity | None = None):
+        """Create a new ghost single-mino for continuous research placement.
+
+        If template is provided, copy its orientation.
+        """
+        vp_mouse = self.viewport.viewport_mouse
+        cx, cy = self._screen_to_grid(vp_mouse)
+        orientation = 0
+        if template is not None and template.minos:
+            orientation = template.minos[0].transform.orientation
+        mino = Mino(species, Transform(cx, cy, orientation))
+        ghost = Entity([mino])
+        self.selection.add(mino)
+        self._place_entity = ghost
+        self.last_mouse_cell = (cx, cy)
 
     def _update_place(self):
         """Move ghost entity to follow cursor each frame."""
