@@ -27,6 +27,8 @@ class UIBase:
         self.viewport = None           # set via bind()
         self.inventory_window = None   # set via bind()
         self.recipe_window = None      # set via bind()
+        self.toolbar_window = None     # set via bind()
+        self.recipe_selection = None   # set via bind()
 
         # ── ImGui context & renderer ──────────────────────────────
         imgui.create_context()
@@ -83,13 +85,16 @@ class UIBase:
     # ── App binding ───────────────────────────────────────────────
 
     def bind(self, board, orchestrator=None, viewport=None,
-             inventory_window=None, recipe_window=None):
+             inventory_window=None, recipe_window=None,
+             toolbar_window=None, recipe_selection=None):
         """Store references needed for rendering and event routing."""
         self.board = board
         self.orchestrator = orchestrator
         self.viewport = viewport
         self.inventory_window = inventory_window
         self.recipe_window = recipe_window
+        self.toolbar_window = toolbar_window
+        self.recipe_selection = recipe_selection
 
     # ── Event routing ─────────────────────────────────────────────
 
@@ -167,6 +172,12 @@ class UIBase:
                 self.inventory_window.frame()
             if self.recipe_window:
                 self.recipe_window.frame()
+            if self.toolbar_window:
+                self.toolbar_window.frame()
+
+        # ── Recipe-selection popup (any mode) ─────────────────
+        if self.recipe_selection:
+            self.recipe_selection.frame()
 
         self._end_frame()
 

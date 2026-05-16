@@ -1,0 +1,185 @@
+"""Recipe-Selection Window -- shared popup for choosing recipes in various contexts.
+
+Modes:
+- "toolbar": Binding a recipe to a toolbar slot (left-click binds and closes)
+- "assembler": Assigning a recipe to an assembler (left-click assigns and closes)
+- "browse": E-key browsing (left-click enters place mode, right-click opens context menu)
+"""
+
+from imgui_bundle import imgui
+from engine.player_state import PlayerState
+from engine.entity_type import EntityType
+from engine.recipe import Recipe
+
+
+class RecipeSelectionWindow:
+    """Context-sensitive recipe selection window."""
+
+    def __init__(self, player_state: PlayerState, orchestrator):
+        self.player_state = player_state
+        self.orchestrator = orchestrator
+
+        self.is_open: bool = False
+        self.mode: str = "browse"  # "toolbar" | "assembler" | "browse"
+
+        # Context data
+        self._toolbar_slot: int | None = None
+        self._assembler_entity = None
+        self._context_recipe_id: int | None = None
+
+    def open(self, mode: str, **kwargs):
+        """Open the window in a specific mode with context data."""
+        self.is_open = True
+        self.mode = mode
+        self._toolbar_slot = kwargs.get("slot_index")
+        self._assembler_entity = kwargs.get("assembler_entity")
+        self._context_recipe_id = None
+
+    def close(self):
+        """Close the window without action."""
+        self.is_open = False
+        self._toolbar_slot = None
+        self._assembler_entity = None
+        self._context_recipe_id = None
+
+    def toggle(self):
+        """Toggle open/close (for E-key behavior)."""
+        if self.is_open:
+            self.close()
+        else:
+            self.open("browse")
+
+    def _is_starting_recipe(self, recipe: Recipe) -> bool:
+        """True if the recipe is one of the 7 immutable starting recipes."""
+        return recipe.tier == 0 and recipe.parent_id is None
+
+    def _on_left_click(self, recipe: Recipe):
+        """Handle left-click on a recipe entry based on current mode."""
+        if self.mode == "toolbar":
+            toolbar = self.orchestrator.toolbar_window
+            if toolbar and self._toolbar_slot is not None:
+                toolbar.bind_slot(self._toolbar_slot, recipe.id)
+            self.close()
+
+        elif self.mode == "assembler":
+            if self._assembler_entity is not None:
+                self.orchestrator.assign_assembler_recipe(
+                    self._assembler_entity, recipe.id)
+            self.close()
+
+        elif self.mode == "browse":
+            # Deselect all, delete remaining selection (returns to inventory)
+            if self.orchestrator._selected_entities:
+                self.orchestrator._deselect_all()
+            if self.orchestrator._selected_entities:
+                self.orchestrator._delete_selection()
+            self.orchestrator.enter_place_mode(recipe.id)
+            self.close()
+
+    def _on_right_click(self, recipe: Recipe):
+        """Handle right-click: open context menu (browse mode only)."""
+        if self.mode == "browse":
+            self._context_recipe_id = recipe.id
+            imgui.open_popup(f"recipe_ctx##{recipe.id}")
+
+    def _draw_context_menu(self, recipe: Recipe):
+        """Draw the context menu popup for a recipe."""
+        if imgui.begin_popup(f"recipe_ctx##{recipe.id}"):
+            is_starting = self._is_starting_recipe(recipe)
+
+            # Rename
+            if is_starting:
+                imgui.text_disabled("Rename (locked)")
+            else:
+                if imgui.selectable("Rename")[0]:
+                    pass  # TODO: rename input popup
+
+            # Delete
+            if is_starting:
+                imgui.text_disabled("Delete (locked)")
+            else:
+                if imgui.selectable("Delete")[0]:
+                    pass  # TODO: recipe deletion
+
+            imgui.separator()
+
+            # Generate Challenge
+            rs = self.player_state.research.get(recipe.id)
+            if rs and rs.points > 0:
+                if imgui.selectable(f"Generate Challenge ({rs.points} pts)")[0]:
+                    self.orchestrator.spend_research_point(recipe.id)
+            else:
+                imgui.text_disabled("Generate Challenge (0 pts)")
+
+            # Research status readout
+            if rs:
+                imgui.separator()
+                fraction = rs.progress / rs.threshold if rs.threshold > 0 else 0.0
+                imgui.progress_bar(fraction,
+                    imgui.ImVec2(-1, 0),
+                    f"{rs.progress}/{rs.threshold}")
+                imgui.text(f"Points: {rs.points}")
+
+            imgui.end_popup()
+
+    def _draw_recipe_entry(self, recipe: Recipe):
+        """Draw a single recipe entry line."""
+        count = self.player_state.inventory.get(recipe.id, 0)
+        label = f"{count}x {recipe.name}##{recipe.id}_rsel"
+
+        clicked, _ = imgui.selectable(label, False)
+        if clicked:
+            self._on_left_click(recipe)
+
+        if imgui.is_item_clicked(imgui.MouseButton_.right):
+            self._on_right_click(recipe)
+
+        self._draw_context_menu(recipe)
+
+    def frame(self):
+        """Draw the recipe selection window if open."""
+        if not self.is_open:
+            return
+
+        titles = {
+            "toolbar": "Select Recipe (Toolbar)",
+            "assembler": "Select Recipe (Assembler)",
+            "browse": "Recipes",
+        }
+        title = titles.get(self.mode, "Select Recipe")
+
+        expanded, opened = imgui.begin(title, True)
+        if not opened:
+            self.close()
+            imgui.end()
+            return
+
+        # Two-column layout
+        if imgui.begin_table("recipe_cols", 2,
+                             imgui.TableFlags_.borders_inner_v):
+            imgui.table_setup_column("Transport")
+            imgui.table_setup_column("Production")
+            imgui.table_headers_row()
+
+            # Left column: Belt, Bridge, Splitter, Pylon
+            imgui.table_next_column()
+            for etype in [EntityType.BELT, EntityType.BRIDGE,
+                          EntityType.SPLITTER, EntityType.PYLON]:
+                recipes = self.player_state.recipes_of_type(etype)
+                if recipes:
+                    imgui.text_disabled(f"-- {etype.name.capitalize()} --")
+                    for recipe in sorted(recipes, key=lambda r: r.tier):
+                        self._draw_recipe_entry(recipe)
+
+            # Right column: Assembler, Drill, Lab
+            imgui.table_next_column()
+            for etype in [EntityType.ASSEMBLER, EntityType.DRILL, EntityType.LAB]:
+                recipes = self.player_state.recipes_of_type(etype)
+                if recipes:
+                    imgui.text_disabled(f"-- {etype.name.capitalize()} --")
+                    for recipe in sorted(recipes, key=lambda r: r.tier):
+                        self._draw_recipe_entry(recipe)
+
+            imgui.end_table()
+
+        imgui.end()

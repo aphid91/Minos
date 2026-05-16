@@ -3,6 +3,8 @@ from ui import UIBase
 from viewport import ViewportWindow
 from inventory_window import InventoryWindow
 from recipe_window import RecipeWindow
+from toolbar_window import ToolbarWindow
+from recipe_selection_window import RecipeSelectionWindow
 import random as _random
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
                     PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
@@ -100,11 +102,17 @@ class Orchestrator:
         self.inventory_window = InventoryWindow(self.player_state, self)
         self.recipe_window = RecipeWindow(self.player_state, self)
 
+        # Toolbar and recipe-selection windows
+        self.toolbar_window = ToolbarWindow(self.player_state, self)
+        self.recipe_selection = RecipeSelectionWindow(self.player_state, self)
+
         # UI (pure imgui plumbing — delegates viewport panel to ViewportWindow)
         self.ui = UIBase(window)
         self.ui.bind(self.board, orchestrator=self, viewport=self.viewport,
                      inventory_window=self.inventory_window,
-                     recipe_window=self.recipe_window)
+                     recipe_window=self.recipe_window,
+                     toolbar_window=self.toolbar_window,
+                     recipe_selection=self.recipe_selection)
 
 
     def _canvas_size(self) -> tuple[float, float]:
@@ -213,6 +221,22 @@ class Orchestrator:
 
     def on_key(self, key: int, action: int, mods: int):
         if action != glfw.PRESS:
+            return
+
+        # E key: toggle recipe-selection window
+        if key == glfw.KEY_E:
+            self.recipe_selection.toggle()
+            return
+
+        # Number keys 1-9, 0 for toolbar slots
+        _HOTKEY_MAP = {
+            glfw.KEY_1: 0, glfw.KEY_2: 1, glfw.KEY_3: 2,
+            glfw.KEY_4: 3, glfw.KEY_5: 4, glfw.KEY_6: 5,
+            glfw.KEY_7: 6, glfw.KEY_8: 7, glfw.KEY_9: 8,
+            glfw.KEY_0: 9,
+        }
+        if key in _HOTKEY_MAP:
+            self.toolbar_window.activate_slot(_HOTKEY_MAP[key])
             return
 
         # Escape cancels placement or io_pick mode
@@ -363,6 +387,18 @@ class Orchestrator:
 
     def _select_right_down(self, vp_mouse: tuple[float, float]):
         if len(self.selection) == 0:
+            # Check if right-clicking an assembler on the board
+            cx, cy = self._screen_to_grid(vp_mouse)
+            if 0 <= cx < self.board.width and 0 <= cy < self.board.height:
+                board_id = int(self.board._grid[cx, cy])
+                if board_id != 0:
+                    entity_id = self.entity_board.entity_for_mino(board_id)
+                    if entity_id is not None:
+                        entity = self.entity_board._entities.get(entity_id)
+                        if entity and entity.entity_type == EntityType.ASSEMBLER:
+                            self.open_recipe_selection(
+                                "assembler", assembler_entity=entity)
+                            return
             return
         anchor = self._screen_to_grid(vp_mouse)
         self._enter_move_mode(anchor)
@@ -826,7 +862,11 @@ class Orchestrator:
             cost_template=converted,
         )
 
-    # ── Board mode switching (game ↔ research) ──────────────────
+    def open_recipe_selection(self, mode: str, **kwargs):
+        """Open the recipe-selection window in a given mode."""
+        self.recipe_selection.open(mode, **kwargs)
+
+    # ── Board mode switching (game ↔ research) ─���────────────────
 
     def switch_to_research(self, challenge: Challenge | None = None):
         """Switch to the research board."""
