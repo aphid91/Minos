@@ -26,6 +26,8 @@ class RecipeSelectionWindow:
         self._toolbar_slot: int | None = None
         self._assembler_entity = None
         self._context_recipe_id: int | None = None
+        self._set_position: bool = False  # position window at mouse on next frame
+        self._hovered: bool = False  # was the window hovered last frame
 
     def open(self, mode: str, **kwargs):
         """Open the window in a specific mode with context data."""
@@ -34,6 +36,7 @@ class RecipeSelectionWindow:
         self._toolbar_slot = kwargs.get("slot_index")
         self._assembler_entity = kwargs.get("assembler_entity")
         self._context_recipe_id = None
+        self._set_position = True
 
     def close(self):
         """Close the window without action."""
@@ -144,15 +147,27 @@ class RecipeSelectionWindow:
         titles = {
             "toolbar": "Select Recipe (Toolbar)",
             "assembler": "Select Recipe (Assembler)",
-            "browse": "Recipes",
+            "browse": "Recipe Selection",
         }
         title = titles.get(self.mode, "Select Recipe")
+
+        # Position window so bottom-left corner is at mouse cursor
+        if self._set_position:
+            mouse_pos = imgui.get_mouse_pos()
+            imgui.set_next_window_pos(mouse_pos, imgui.Cond_.always,
+                                      imgui.ImVec2(0, 1))
+            self._set_position = False
 
         expanded, opened = imgui.begin(title, True)
         if not opened:
             self.close()
             imgui.end()
             return
+
+        # Track whether this window or its child popups are hovered
+        self._hovered = imgui.is_window_hovered(
+            imgui.HoveredFlags_.root_and_child_windows
+            | imgui.HoveredFlags_.allow_when_blocked_by_popup)
 
         # Two-column layout
         if imgui.begin_table("recipe_cols", 2,

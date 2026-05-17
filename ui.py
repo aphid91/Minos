@@ -99,6 +99,14 @@ class UIBase:
     # ── Event routing ─────────────────────────────────────────────
 
     def on_mouse_button(self, window, button, action, mods):
+        import glfw as _glfw
+        # If recipe-selection is open and click is outside it, close and swallow
+        if (self.recipe_selection
+                and self.recipe_selection.is_open
+                and action == _glfw.PRESS
+                and not self.recipe_selection._hovered):
+            self.recipe_selection.close()
+            return
         # Route to viewport (which checks viewport_hovered internally)
         if self.viewport:
             self.viewport.on_mouse_button(button, action, mods)

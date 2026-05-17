@@ -35,6 +35,8 @@ viewport.py      Viewport window: render target display, hovered/focused state,
                  mouse/scroll event routing to orchestrator (viewport_hovered gate)
 inventory_window.py  Inventory panel: shows placeable recipes, click to enter placement mode
 recipe_window.py     Recipe panel: browse all recipes and their stats
+toolbar_window.py    Toolbar (hotbar): 10 slots with hotkeys, right-click to rebind
+recipe_selection_window.py  Shared recipe picker (toolbar/assembler/browse modes)
 manager.py       Orchestrator (entity-aware selection state machine, move/place modes,
                  conflict logic, wires viewport + engine + renderer, drives frame loop)
 engine/
@@ -113,6 +115,8 @@ testing.py       Engine-level tests (no GPU required)
 - **`viewport.py`** (`ViewportWindow`): Owns `viewport_hovered`, `viewport_focused`, `viewport_size`, `viewport_mouse`. Draws the viewport imgui panel. Routes mouse button and scroll events to the orchestrator, gated behind `viewport_hovered`.
 - **`inventory_window.py`** (`InventoryWindow`): Shows placeable recipes grouped by EntityType. Clicking a recipe calls `orchestrator.enter_place_mode(recipe_id)`.
 - **`recipe_window.py`** (`RecipeWindow`): Recipe browser showing name, tier, speed, productivity, species, research progress bars/point counts, and "Generate Challenge" button (when research points available).
+- **`toolbar_window.py`** (`ToolbarWindow`): 10-slot hotbar with hotkeys 1-9,0. Left-click or hotkey enters placement mode. Right-click opens recipe-selection window for rebinding. Default: 1=Belt, 2=Bridge, 3=Assembler, 4=Pylon, 5=Splitter, 6=Drill, 7=Lab, 8-0=empty.
+- **`recipe_selection_window.py`** (`RecipeSelectionWindow`): Shared context-sensitive recipe picker. Opens at mouse position. Three modes: "toolbar" (binds recipe to slot), "assembler" (assigns recipe to assembler), "browse" (enters placement mode / right-click context menu with Rename, Delete, Generate Challenge). Two-column layout: Transport (belt/bridge/splitter/pylon) and Production (assembler/drill/lab). Entries show inventory count. E key toggles browse mode; right-click assembler opens assembler mode; right-click toolbar slot opens toolbar mode.
 
 The orchestrator reads viewport state from `self.viewport` (a `ViewportWindow` instance), not from `self.ui`.
 
@@ -135,6 +139,10 @@ The orchestrator reads viewport state from `self.viewport` (a `ViewportWindow` i
 | Q (on empty space) | Clear: cancel placement, deselect/delete remaining selection |
 | Q (move mode) | Stamp: clone selection onto board at current position, keep moving |
 | Left click (move mode) | Stamp: clone selection onto board at current position (persistent move only) |
+| 1-9, 0 | Activate toolbar slot (enter placement mode for bound recipe) |
+| E | Toggle recipe-selection window (browse mode); closes any open recipe-selection |
+| Right click (assembler, no selection) | Open recipe-selection window (assembler mode) |
+| Right click (toolbar button) | Open recipe-selection window (toolbar rebind mode) |
 | Inventory button click | Enter placement mode (ghost follows cursor) |
 | Left click (place mode) | Place entity; stay in place mode with new ghost (continuous placement, preserves rotation) |
 | Right click (place mode) | Cancel placement |
