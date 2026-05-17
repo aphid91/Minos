@@ -171,7 +171,7 @@ void main() {
         }
     }
 
-    // ── Port overlay ──────────────────────────────────────────────
+    // ── Port overlay ──────────────────────────────────────────────//OUTPUT PORT DIAMOND LOOK HERE
     uint port_val = texelFetch(port_tex, cell, 0).r;
     if (port_val == 1u) {
         vec3 port_color = vec3(1.0, 0.6, 0.0);   // output: orange/amber

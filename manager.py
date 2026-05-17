@@ -43,6 +43,7 @@ class Orchestrator:
         self.last_mouse_cell: tuple[int, int] | None = None
         self.drag_rect: tuple[int, int, int, int] | None = None
         self.drag_move: bool = False          # True when move mode entered via left-drag
+        self._move_refunded: bool = False     # True when inventory was refunded on move entry
         self.down_on_selected: bool = False   # True when left-mouse-down hit a selected mino
         self.paused = False
 
@@ -410,20 +411,26 @@ class Orchestrator:
                             return
             return
         anchor = self._screen_to_grid(vp_mouse)
-        self._enter_move_mode(anchor)
+        self._enter_move_mode(anchor, refund=True)
 
-    # ── Move mode handlers ────────────────────────────────────────
+    # ── Move mode handlers ���───────────────────────────────────────
 
-    def _enter_move_mode(self, anchor: tuple[int, int]):
+    def _enter_move_mode(self, anchor: tuple[int, int], refund: bool = False):
         """Enter move mode: remove selected entities from entity_board.
 
         Entities are already on the selection board for visual overlay.
         Now we remove them from entity_board so they can be freely moved
         without spatial conflicts during the move.
+
+        If refund is True (right-click move), immediately return recipe-based
+        entities to inventory so they can be stamped back via clone.
         """
         for entity in self._selected_entities.values():
             if entity.id in self.entity_board._entities:
                 self.entity_board.remove(entity.id)
+            if refund and self.board_mode == "game" and entity.recipe_id is not None:
+                self.player_state.add_to_inventory(entity.recipe_id)
+        self._move_refunded = refund
         self.anchor_cell = anchor
         self.last_mouse_cell = anchor
         self.mode = "move"
@@ -434,11 +441,14 @@ class Orchestrator:
 
     def _delete_selection(self):
         """Delete all selected entities, returning recipe-based ones to inventory."""
+        # In right-click move mode, inventory was already refunded on entry
+        already_refunded = (self.mode == "move" and self._move_refunded)
         for entity in self._selected_entities.values():
             # Remove from entity_board if still on it (selected but not moved)
             if entity.id in self.entity_board._entities:
                 self.entity_board.remove(entity.id)
-            if self.board_mode == "game" and entity.recipe_id is not None:
+            if (not already_refunded
+                    and self.board_mode == "game" and entity.recipe_id is not None):
                 self.player_state.add_to_inventory(entity.recipe_id)
             for mino in entity.minos:
                 mino.release()
@@ -460,6 +470,10 @@ class Orchestrator:
             for mino in entity.minos:
                 self.selection.remove(mino)
             if self.entity_board.add(entity):
+                # If inventory was refunded on entry, consume it back now
+                if (self._move_refunded and self.board_mode == "game"
+                        and entity.recipe_id is not None):
+                    self.player_state.consume(entity.recipe_id)
                 # Success: re-add to selection for visual overlay
                 for mino in entity.minos:
                     self.selection.add(mino)
@@ -471,6 +485,7 @@ class Orchestrator:
         self.anchor_cell = None
         self.last_mouse_cell = None
         self.drag_move = False
+        self._move_refunded = False
 
     # ── Pipette / clone (Q key) ──────────────────────────────────
 
