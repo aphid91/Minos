@@ -236,7 +236,7 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             extras = SingleOutputExtras(
                 output_offset=(max_x + 1, min_y),
             )
-
+        
         recipes.append(Recipe(
             id=rid,
             name=name,
@@ -245,8 +245,8 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             parent_id=None,
             minos=minos_t,
             cost=cost,
-            speed=0.25,
-            productivity=1.0,
+            speed=0.01,
+            productivity=.50,
             extras=extras,
         ))
 

@@ -94,14 +94,14 @@ class RecipeSelectionWindow:
             if is_starting:
                 imgui.text_disabled("Rename (locked)")
             else:
-                if imgui.selectable("Rename")[0]:
+                if imgui.selectable("Rename", False)[0]:
                     pass  # TODO: rename input popup
 
             # Delete
             if is_starting:
                 imgui.text_disabled("Delete (locked)")
             else:
-                if imgui.selectable("Delete")[0]:
+                if imgui.selectable("Delete", False)[0]:
                     pass  # TODO: recipe deletion
 
             imgui.separator()
@@ -109,7 +109,7 @@ class RecipeSelectionWindow:
             # Generate Challenge
             rs = self.player_state.research.get(recipe.id)
             if rs and rs.points > 0:
-                if imgui.selectable(f"Generate Challenge ({rs.points} pts)")[0]:
+                if imgui.selectable(f"Generate Challenge ({rs.points} pts)", False)[0]:
                     self.orchestrator.spend_research_point(recipe.id)
             else:
                 imgui.text_disabled("Generate Challenge (0 pts)")

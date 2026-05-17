@@ -223,12 +223,13 @@ class Orchestrator:
         if action != glfw.PRESS:
             return
 
-        # E key: toggle recipe-selection window
+        # E key: toggle recipe-selection window (game mode only)
         if key == glfw.KEY_E:
-            self.recipe_selection.toggle()
+            if self.board_mode != "research":
+                self.recipe_selection.toggle()
             return
 
-        # Number keys 1-9, 0 for toolbar slots
+        # Number keys 1-9, 0 for toolbar slots (game) or palette (research)
         _HOTKEY_MAP = {
             glfw.KEY_1: 0, glfw.KEY_2: 1, glfw.KEY_3: 2,
             glfw.KEY_4: 3, glfw.KEY_5: 4, glfw.KEY_6: 5,
@@ -236,7 +237,15 @@ class Orchestrator:
             glfw.KEY_0: 9,
         }
         if key in _HOTKEY_MAP:
-            self.toolbar_window.activate_slot(_HOTKEY_MAP[key])
+            slot = _HOTKEY_MAP[key]
+            if self.board_mode == "research" and self._active_challenge is not None:
+                palette = sorted(self._active_challenge.palette_species)
+                if slot < len(palette):
+                    species = SPECIES_BY_ID.get(palette[slot])
+                    if species is not None:
+                        self.enter_research_place_mode(species)
+            else:
+                self.toolbar_window.activate_slot(slot)
             return
 
         # Escape cancels placement or io_pick mode
@@ -498,38 +507,51 @@ class Orchestrator:
 
         for entity in entities_to_clone:
             recipe_id = entity.recipe_id
-            if recipe_id is None:
-                continue
 
-            # Check inventory (skip in research mode)
-            if self.board_mode == "game":
-                if not self.player_state.can_place(recipe_id):
+            if recipe_id is not None:
+                # Recipe-based entity
+                if self.board_mode == "game":
+                    if not self.player_state.can_place(recipe_id):
+                        continue
+
+                # Consume from inventory (game mode only)
+                if self.board_mode == "game":
+                    self.player_state.consume(recipe_id)
+
+                # Try to deselect the original entity onto the board
+                if not self._deselect_entity(entity):
+                    # Conflict: refund inventory and skip
+                    if self.board_mode == "game":
+                        self.player_state.add_to_inventory(recipe_id)
                     continue
 
-            # Consume from inventory (game mode only)
-            if self.board_mode == "game":
-                self.player_state.consume(recipe_id)
+                # Create a clone from the recipe, then copy world transforms
+                recipe = self.player_state.recipes[recipe_id]
+                clone = self._create_entity_from_recipe(recipe)
+                for orig_mino, clone_mino in zip(entity.minos, clone.minos):
+                    clone_mino.transform.x = orig_mino.transform.x
+                    clone_mino.transform.y = orig_mino.transform.y
+                    clone_mino.transform.orientation = orig_mino.transform.orientation
 
-            # Try to deselect the original entity onto the board
-            if not self._deselect_entity(entity):
-                # Conflict: refund inventory and skip
-                if self.board_mode == "game":
-                    self.player_state.add_to_inventory(recipe_id)
-                continue
+                # Copy assembler recipe assignment from original
+                if (entity.entity_type == EntityType.ASSEMBLER
+                        and entity.state is not None
+                        and entity.state.target_recipe_id is not None):
+                    self.assign_assembler_recipe(clone, entity.state.target_recipe_id)
+            else:
+                # Non-recipe entity (e.g. research mode single minos)
+                # Try to deselect the original entity onto the board
+                if not self._deselect_entity(entity):
+                    continue
 
-            # Create a clone from the recipe, then copy world transforms
-            recipe = self.player_state.recipes[recipe_id]
-            clone = self._create_entity_from_recipe(recipe)
-            for orig_mino, clone_mino in zip(entity.minos, clone.minos):
-                clone_mino.transform.x = orig_mino.transform.x
-                clone_mino.transform.y = orig_mino.transform.y
-                clone_mino.transform.orientation = orig_mino.transform.orientation
-
-            # Copy assembler recipe assignment from original
-            if (entity.entity_type == EntityType.ASSEMBLER
-                    and entity.state is not None
-                    and entity.state.target_recipe_id is not None):
-                self.assign_assembler_recipe(clone, entity.state.target_recipe_id)
+                # Clone by copying mino species + transforms directly
+                cloned_minos = []
+                for mino in entity.minos:
+                    clone_mino = Mino(mino.species, Transform(
+                        mino.transform.x, mino.transform.y,
+                        mino.transform.orientation))
+                    cloned_minos.append(clone_mino)
+                clone = Entity(cloned_minos)
 
             # Add clone to selection
             for mino in clone.minos:
@@ -539,9 +561,9 @@ class Orchestrator:
     def _clone_selection_to_board(self):
         """Clone the current selection onto the board without modifying selection.
 
-        For each selected entity with a recipe, creates a copy at the same
-        position and tries to place it on the entity board. Consumes inventory
-        in game mode. Entities that fail to place (collision) are discarded.
+        For each selected entity, creates a copy at the same position and tries
+        to place it on the entity board. Consumes inventory in game mode.
+        Entities that fail to place (collision) are discarded.
 
         This is the core clone operation used by both Q-in-move-mode and
         left-click-in-move-mode. The selection itself is untouched so the
@@ -549,31 +571,38 @@ class Orchestrator:
         """
         for entity in list(self._selected_entities.values()):
             recipe_id = entity.recipe_id
-            if recipe_id is None:
-                continue
 
-            # Check inventory (skip in research mode)
-            if self.board_mode == "game":
-                if not self.player_state.can_place(recipe_id):
-                    continue
+            if recipe_id is not None:
+                # Recipe-based entity
+                if self.board_mode == "game":
+                    if not self.player_state.can_place(recipe_id):
+                        continue
 
-            # Create a clone with copied transforms
-            recipe = self.player_state.recipes[recipe_id]
-            clone = self._create_entity_from_recipe(recipe)
-            for orig_mino, clone_mino in zip(entity.minos, clone.minos):
-                clone_mino.transform.x = orig_mino.transform.x
-                clone_mino.transform.y = orig_mino.transform.y
-                clone_mino.transform.orientation = orig_mino.transform.orientation
+                recipe = self.player_state.recipes[recipe_id]
+                clone = self._create_entity_from_recipe(recipe)
+                for orig_mino, clone_mino in zip(entity.minos, clone.minos):
+                    clone_mino.transform.x = orig_mino.transform.x
+                    clone_mino.transform.y = orig_mino.transform.y
+                    clone_mino.transform.orientation = orig_mino.transform.orientation
 
-            # Copy assembler recipe assignment from original
-            if (entity.entity_type == EntityType.ASSEMBLER
-                    and entity.state is not None
-                    and entity.state.target_recipe_id is not None):
-                self.assign_assembler_recipe(clone, entity.state.target_recipe_id)
+                # Copy assembler recipe assignment from original
+                if (entity.entity_type == EntityType.ASSEMBLER
+                        and entity.state is not None
+                        and entity.state.target_recipe_id is not None):
+                    self.assign_assembler_recipe(clone, entity.state.target_recipe_id)
+            else:
+                # Non-recipe entity (e.g. research mode single minos)
+                cloned_minos = []
+                for mino in entity.minos:
+                    clone_mino = Mino(mino.species, Transform(
+                        mino.transform.x, mino.transform.y,
+                        mino.transform.orientation))
+                    cloned_minos.append(clone_mino)
+                clone = Entity(cloned_minos)
 
             # Try to place on entity board
             if self.entity_board.add(clone):
-                if self.board_mode == "game":
+                if self.board_mode == "game" and recipe_id is not None:
                     self.player_state.consume(recipe_id)
             else:
                 # Collision: discard the clone
@@ -637,7 +666,7 @@ class Orchestrator:
 
     def enter_place_mode(self, recipe_id: int):
         """Enter placement mode for the given recipe. Called by InventoryWindow."""
-        if not self.player_state.can_place(recipe_id):
+        if self.board_mode != "research" and not self.player_state.can_place(recipe_id):
             return
 
         # Clean up any existing state
