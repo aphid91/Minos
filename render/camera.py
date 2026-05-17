@@ -176,9 +176,8 @@ class Camera:
         return (cell_x, cell_y)
 
     def render_grid(self, grid_texture, selection_grid_texture, mino_ssbo,
-                    ore_texture=None,
+                    ore_texture=None, port_texture=None,
                     selection_box=(0.0, 0.0, 0.0, 0.0),
-                    input_ports=None, output_ports=None,
                     pylon_overlay=None,
                     demand_indicators=None):
         """Render the grid to the camera framebuffer with pan/zoom/aspect correction."""
@@ -191,31 +190,12 @@ class Camera:
         tryset(self.program, 'grid_tex', 0)
         tryset(self.program, 'selection_grid_tex', 1)
         tryset(self.program, 'ore_tex', 2)
+        tryset(self.program, 'port_tex', 3)
         tryset(self.program, 'camera_center', (self.center_x, self.center_y))
         tryset(self.program, 'zoom', self.zoom)
         tryset(self.program, 'canvas_size', (float(grid_texture.size[0]), float(grid_texture.size[1])))
         tryset(self.program, 'target_size', (float(self.target_dimensions[0]), float(self.target_dimensions[1])))
         tryset(self.program, 'selection_box', selection_box)
-
-        # Port visualization uniforms
-        MAX_PORTS = 8
-        port_data = []
-
-        for px, py in (input_ports or []):
-            if len(port_data) < MAX_PORTS:
-                port_data.append((float(px), float(py), 0.0))  # 0.0 = input
-
-        for px, py in (output_ports or []):
-            if len(port_data) < MAX_PORTS:
-                port_data.append((float(px), float(py), 1.0))  # 1.0 = output
-
-        port_count = len(port_data)
-
-        while len(port_data) < MAX_PORTS:
-            port_data.append((0.0, 0.0, 0.0))
-
-        tryset(self.program, 'ports', port_data)
-        tryset(self.program, 'port_count', port_count)
 
         # Pylon radius overlay uniforms
         if pylon_overlay is not None:
@@ -239,5 +219,7 @@ class Camera:
         selection_grid_texture.use(location=1)
         if ore_texture is not None:
             ore_texture.use(location=2)
+        if port_texture is not None:
+            port_texture.use(location=3)
         mino_ssbo.bind_to_storage_buffer(0)
         self.vao.render(moderngl.TRIANGLES)

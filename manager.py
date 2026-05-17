@@ -776,42 +776,60 @@ class Orchestrator:
 
     # ── Port visualization ──────────────────────────────────────
 
-    def _compute_port_cells(self):
-        """Compute output port world positions for single-entity selection.
+    def _recompute_port_grid(self):
+        """Recompute the port grid for all entities on the active board.
 
-        Returns (input_ports, output_ports) where each is a list of (x, y).
-        input_ports is always empty (input ports have been removed).
-        Empty lists if not exactly one entity selected or entity has no ports.
+        Writes output port cells into board._port_grid for all placed,
+        selected, and ghost/placement entities.
         """
-        if len(self._selected_entities) != 1:
-            return [], []
+        grid = self.board._port_grid
+        grid[:] = 0
 
-        entity = next(iter(self._selected_entities.values()))
+        # All placed entities on the entity board
+        for entity in self.entity_board._entities.values():
+            self._mark_entity_ports(entity, grid)
+
+        # Selected entities that may be off the entity board (move mode)
+        for entity in self._selected_entities.values():
+            if entity.id not in self.entity_board._entities:
+                self._mark_entity_ports(entity, grid)
+
+        # Ghost entity during placement mode
+        if self._place_entity is not None:
+            self._mark_entity_ports(self._place_entity, grid)
+
+        # I/O pick mode: show picked output ports
+        if self.mode == "io_pick":
+            for x, y in self._io_pick_outputs:
+                if 0 <= x < grid.shape[0] and 0 <= y < grid.shape[1]:
+                    grid[x, y] = 1
+
+        self.board._port_dirty = True
+
+    def _mark_entity_ports(self, entity, grid):
+        """Write output port positions for one entity into the port grid."""
         extras = entity.extras
         if extras is None:
-            return [], []
+            return
 
         mino = entity.minos[0]
         wx, wy = mino.transform.x, mino.transform.y
         orientation = mino.transform.orientation
 
-        output_ports = []
-
+        offsets = []
         if isinstance(extras, BeltExtras):
-            ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
-            output_ports.append((ox, oy))
+            offsets.append(extras.output_offset)
         elif isinstance(extras, SplitterExtras):
-            for offset in extras.output_offsets:
-                ox, oy = _world_offset(offset, orientation, wx, wy)
-                output_ports.append((ox, oy))
+            offsets.extend(extras.output_offsets)
         elif isinstance(extras, BridgeExtras):
-            ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
-            output_ports.append((ox, oy))
+            offsets.append(extras.output_offset)
         elif isinstance(extras, SingleOutputExtras):
-            ox, oy = _world_offset(extras.output_offset, orientation, wx, wy)
-            output_ports.append((ox, oy))
+            offsets.append(extras.output_offset)
 
-        return [], output_ports
+        for offset in offsets:
+            ox, oy = _world_offset(offset, orientation, wx, wy)
+            if 0 <= ox < grid.shape[0] and 0 <= oy < grid.shape[1]:
+                grid[ox, oy] = 1
 
     # ── Pylon radius overlay ───────────────────────────────────
 
@@ -1308,12 +1326,8 @@ class Orchestrator:
             r = self.drag_rect
             selection_box = (float(r[0]), float(r[1]), float(r[2]), float(r[3]))
 
-        # Compute port cells for single-entity selection
-        input_ports, output_ports = self._compute_port_cells()
-
-        # I/O pick mode: show picked output ports via port overlay
-        if self.mode == "io_pick":
-            output_ports = list(self._io_pick_outputs)
+        # Recompute port grid for all entities
+        self._recompute_port_grid()
 
         # Compute pylon radius overlay for single-pylon selection
         pylon_overlay = self._compute_pylon_overlay()
@@ -1334,8 +1348,6 @@ class Orchestrator:
 
         # Render grid to offscreen framebuffer
         self.renderer.render(selection_box=selection_box,
-                             input_ports=input_ports,
-                             output_ports=output_ports,
                              pylon_overlay=pylon_overlay,
                              demand_indicators=demand_indicators)
 

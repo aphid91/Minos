@@ -30,6 +30,10 @@ class MinoBoard:
         self._ore_grid: np.ndarray = np.zeros((width, height), dtype=np.uint8)
         self._ore_dirty: bool = True
 
+        # Port overlay — uint8 per cell: 0 = no port, 1 = output port
+        self._port_grid: np.ndarray = np.zeros((width, height), dtype=np.uint8)
+        self._port_dirty: bool = True
+
     # ── Public API ────────────────────────────────────────────────
 
     def add(self, mino: Mino) -> bool:
