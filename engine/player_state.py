@@ -67,6 +67,18 @@ class PlayerState:
             self.research[recipe_id] = ResearchState(threshold=threshold)
         return self.research[recipe_id]
 
+    def rename_recipe(self, recipe_id: int, new_name: str) -> None:
+        """Rename a recipe (creates a new frozen instance with updated name)."""
+        from dataclasses import replace
+        recipe = self.recipes[recipe_id]
+        self.recipes[recipe_id] = replace(recipe, name=new_name)
+
+    def delete_recipe(self, recipe_id: int) -> None:
+        """Remove a recipe and all associated state."""
+        self.recipes.pop(recipe_id, None)
+        self.inventory.pop(recipe_id, None)
+        self.research.pop(recipe_id, None)
+
     def award_research_progress(self, recipe_id: int) -> bool:
         """Increment research progress. Returns True if a point was awarded."""
         rs = self.ensure_research(recipe_id)

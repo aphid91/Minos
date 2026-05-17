@@ -29,6 +29,15 @@ class RecipeSelectionWindow:
         self._set_position: bool = False  # position window at mouse on next frame
         self._hovered: bool = False  # was the window hovered last frame
 
+        # Rename modal state
+        self._rename_recipe_id: int | None = None
+        self._rename_buffer: str = ""
+        self._open_rename_modal: bool = False
+
+        # Delete confirmation modal state
+        self._delete_recipe_id: int | None = None
+        self._open_delete_modal: bool = False
+
     def open(self, mode: str, **kwargs):
         """Open the window in a specific mode with context data."""
         self.is_open = True
@@ -95,14 +104,17 @@ class RecipeSelectionWindow:
                 imgui.text_disabled("Rename (locked)")
             else:
                 if imgui.selectable("Rename", False)[0]:
-                    pass  # TODO: rename input popup
+                    self._rename_recipe_id = recipe.id
+                    self._rename_buffer = recipe.name
+                    self._open_rename_modal = True
 
             # Delete
             if is_starting:
                 imgui.text_disabled("Delete (locked)")
             else:
                 if imgui.selectable("Delete", False)[0]:
-                    pass  # TODO: recipe deletion
+                    self._delete_recipe_id = recipe.id
+                    self._open_delete_modal = True
 
             imgui.separator()
 
@@ -122,6 +134,77 @@ class RecipeSelectionWindow:
                     imgui.ImVec2(-1, 0),
                     f"{rs.progress}/{rs.threshold}")
                 imgui.text(f"Points: {rs.points}")
+
+            imgui.end_popup()
+
+    def _draw_rename_modal(self):
+        """Draw the rename recipe modal popup."""
+        if self._rename_recipe_id is None:
+            return
+        if imgui.begin_popup_modal("Rename Recipe", None, imgui.WindowFlags_.always_auto_resize)[0]:
+            recipe = self.player_state.recipes.get(self._rename_recipe_id)
+            if recipe is None:
+                self._rename_recipe_id = None
+                imgui.close_current_popup()
+                imgui.end_popup()
+                return
+
+            imgui.text(f"Rename '{recipe.name}' to:")
+            changed, self._rename_buffer = imgui.input_text(
+                "##rename_input", self._rename_buffer, 256)
+
+            # Focus the input on first appearance
+            if imgui.is_window_appearing():
+                imgui.set_keyboard_focus_here(-1)
+
+            # OK / Cancel
+            name_valid = len(self._rename_buffer.strip()) > 0
+            if not name_valid:
+                imgui.begin_disabled()
+            if imgui.button("OK") or (imgui.is_key_pressed(imgui.Key.enter) and name_valid):
+                self.player_state.rename_recipe(
+                    self._rename_recipe_id, self._rename_buffer.strip())
+                self._rename_recipe_id = None
+                imgui.close_current_popup()
+            if not name_valid:
+                imgui.end_disabled()
+
+            imgui.same_line()
+            if imgui.button("Cancel") or imgui.is_key_pressed(imgui.Key.escape):
+                self._rename_recipe_id = None
+                imgui.close_current_popup()
+
+            imgui.end_popup()
+
+    def _draw_delete_confirm_modal(self):
+        """Draw the delete confirmation modal popup."""
+        if self._delete_recipe_id is None:
+            return
+        if imgui.begin_popup_modal("Delete Recipe?", None, imgui.WindowFlags_.always_auto_resize)[0]:
+            recipe = self.player_state.recipes.get(self._delete_recipe_id)
+            if recipe is None:
+                self._delete_recipe_id = None
+                imgui.close_current_popup()
+                imgui.end_popup()
+                return
+
+            imgui.text(f"Permanently delete '{recipe.name}'?")
+            count = self.player_state.inventory.get(self._delete_recipe_id, 0)
+            if count > 0:
+                imgui.text_colored(imgui.ImVec4(1, 0.8, 0.2, 1),
+                                   f"Warning: {count} in inventory will be lost.")
+            imgui.text("This cannot be undone.")
+            imgui.separator()
+
+            if imgui.button("Yes, Delete"):
+                self.player_state.delete_recipe(self._delete_recipe_id)
+                self._delete_recipe_id = None
+                imgui.close_current_popup()
+
+            imgui.same_line()
+            if imgui.button("Cancel") or imgui.is_key_pressed(imgui.Key.escape):
+                self._delete_recipe_id = None
+                imgui.close_current_popup()
 
             imgui.end_popup()
 
@@ -196,5 +279,16 @@ class RecipeSelectionWindow:
                         self._draw_recipe_entry(recipe)
 
             imgui.end_table()
+
+        # Open modals if triggered from context menu
+        if self._open_rename_modal:
+            imgui.open_popup("Rename Recipe")
+            self._open_rename_modal = False
+        if self._open_delete_modal:
+            imgui.open_popup("Delete Recipe?")
+            self._open_delete_modal = False
+
+        self._draw_rename_modal()
+        self._draw_delete_confirm_modal()
 
         imgui.end()

@@ -181,7 +181,7 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             min_y = min(c[1] for c in cells)
             max_y = max(c[1] for c in cells)
             gap_offset = max_y + 2  # +1 for gap cell, +1 for next mino start
-            t2 = MinoTemplate(species, Transform(0, gap_offset, 0))
+            t2 = MinoTemplate(species, Transform(0, gap_offset+2, 2))#+2 because we rotate it upside down
             minos_t = (t1, t2)
             # Cost: 8 ore (2 footprints * 4 cells) + 2 electrons
             cost = {species.name: 8, "electron": 2}
@@ -245,7 +245,7 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             parent_id=None,
             minos=minos_t,
             cost=cost,
-            speed=0.01,
+            speed=01.0,
             productivity=.50,
             extras=extras,
         ))
