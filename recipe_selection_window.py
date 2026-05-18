@@ -40,6 +40,9 @@ class RecipeSelectionWindow:
         self._delete_recipe_id: int | None = None
         self._open_delete_modal: bool = False
 
+        # Tier filter
+        self._hide_below: int = -1  # -1 = show all, 0 = hide tier 0, 1 = hide 0-1
+
     def open(self, mode: str, **kwargs):
         """Open the window in a specific mode with context data."""
         self.is_open = True
@@ -289,11 +292,22 @@ class RecipeSelectionWindow:
                                       imgui.ImVec2(0, 1))
             self._set_position = False
 
-        expanded, opened = imgui.begin(title, True)
+        expanded, opened = imgui.begin(title, True, imgui.WindowFlags_.menu_bar)
         if not opened:
             self.close()
             imgui.end()
             return
+
+        if imgui.begin_menu_bar():
+            if imgui.begin_menu("Hide low tiers"):
+                max_tier = max((r.tier for r in self.player_state.recipes.values()), default=0)
+                if imgui.menu_item("(None)", "", self._hide_below == -1)[0]:
+                    self._hide_below = -1
+                for t in range(max_tier):
+                    if imgui.menu_item(f"Tier {t}", "", self._hide_below == t)[0]:
+                        self._hide_below = t
+                imgui.end_menu()
+            imgui.end_menu_bar()
 
         # Track whether this window or its child popups are hovered
         self._hovered = imgui.is_window_hovered(
@@ -316,6 +330,8 @@ class RecipeSelectionWindow:
             for etype in [EntityType.BELT, EntityType.BRIDGE,
                           EntityType.SPLITTER, EntityType.PYLON]:
                 recipes = self.player_state.recipes_of_type(etype)
+                if self._hide_below >= 0:
+                    recipes = [r for r in recipes if r.tier > self._hide_below]
                 if recipes:
                     imgui.text_disabled(f"-- {etype.name.capitalize()} --")
                     for recipe in sorted(recipes, key=lambda r: r.tier):
@@ -325,6 +341,8 @@ class RecipeSelectionWindow:
             imgui.table_next_column()
             for etype in [EntityType.ASSEMBLER, EntityType.DRILL, EntityType.LAB]:
                 recipes = self.player_state.recipes_of_type(etype)
+                if self._hide_below >= 0:
+                    recipes = [r for r in recipes if r.tier > self._hide_below]
                 if recipes:
                     imgui.text_disabled(f"-- {etype.name.capitalize()} --")
                     for recipe in sorted(recipes, key=lambda r: r.tier):

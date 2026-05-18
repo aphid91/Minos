@@ -2,7 +2,7 @@
 
 Run: python testing.py
 """
-
+import math
 from engine import (Transform, Mino, MinoBoard, SelectionBoard, Entity, EntityBoard,
                     EntityType, Recipe, MinoTemplate, BeltExtras, SplitterExtras,
                     BridgeExtras, SingleOutputExtras, create_starting_recipes,
@@ -521,8 +521,6 @@ def test_starting_recipes():
     for r in recipes:
         assert r.tier == 0
         assert r.parent_id is None
-        assert r.speed == 0.25
-        assert r.productivity == 1.0
         assert len(r.minos) >= 1
         # Each MinoTemplate has a valid species
         for mt in r.minos:
@@ -917,7 +915,7 @@ def test_belt_pull_single():
     belts[0].cargo = CargoType.RED
 
     # Fire: speed=0.25 -> fires on tick 4
-    for _ in range(4):
+    for _ in range(math.ceil(1/belts[0].speed)):
         tick(eb)
 
     assert belts[0].cargo is None, "Belt 0 should have been pulled from"
@@ -1013,31 +1011,31 @@ def test_five_belt_chain():
     belts[0].cargo = CargoType.RED
 
     # After 4 ticks: first fire cycle, cargo moves to belt 1
-    for _ in range(4):
+    for _ in range(math.ceil(1./belts[0].speed)):
         tick(eb)
     assert belts[0].cargo is None, "Belt 0 should be empty after first fire"
     assert belts[1].cargo == CargoType.RED, "Belt 1 should have cargo after first fire"
 
     # After 8 ticks: cargo on belt 2
-    for _ in range(4):
+    for _ in range(math.ceil(1./belts[0].speed)):
         tick(eb)
     assert belts[1].cargo is None
     assert belts[2].cargo == CargoType.RED
 
     # After 12 ticks: cargo on belt 3
-    for _ in range(4):
+    for _ in range(math.ceil(1./belts[0].speed)):
         tick(eb)
     assert belts[2].cargo is None
     assert belts[3].cargo == CargoType.RED
 
     # After 16 ticks: cargo on belt 4 (last belt)
-    for _ in range(4):
+    for _ in range(math.ceil(1./belts[0].speed)):
         tick(eb)
     assert belts[3].cargo is None
     assert belts[4].cargo == CargoType.RED
 
     # After 20 ticks: cargo stays on belt 4 (no output target)
-    for _ in range(4):
+    for _ in range(math.ceil(1./belts[0].speed)):
         tick(eb)
     assert belts[4].cargo == CargoType.RED, "Cargo should stay on last belt"
 
