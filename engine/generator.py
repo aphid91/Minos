@@ -66,8 +66,8 @@ def _generate_initial_challenge(recipe: Recipe,
     chosen = rng.choice(other_species)
 
     constraints: dict[int, dict[int, int]] = {
-        recipe_species_id: {chosen.id: 1},
-        chosen.id: {recipe_species_id: 1},
+        recipe_species_id: {chosen.id: 2},
+        chosen.id: {recipe_species_id: 3},
     }
 
     white_line_cells = None
@@ -110,10 +110,11 @@ def _heighten_challenge(recipe: Recipe,
     available = [s for s in ALL_SPECIES if s.id not in existing_species]
     if available and rng.random() < 0.25:
         new_sp = rng.choice(available)
-        # Pick a random existing species for mutual demand
+        # Pick 2 random existing species A requires new and new requires B
         existing_sp_id = rng.choice(list(existing_species))
+        other_sp_id = rng.choice(list(existing_species))
         constraints.setdefault(new_sp.id, {})[existing_sp_id] = 1
-        constraints.setdefault(existing_sp_id, {})[new_sp.id] = 1
+        constraints.setdefault(other_sp_id, {})[new_sp.id] = 1
 
     # 3. Bridge: extend white line
     white_line_cells = None

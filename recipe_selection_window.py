@@ -10,6 +10,8 @@ from imgui_bundle import imgui
 from engine.player_state import PlayerState
 from engine.entity_type import EntityType
 from engine.recipe import Recipe
+from engine.cargo import CargoType
+from tier_colors import tier_color
 
 
 class RecipeSelectionWindow:
@@ -213,7 +215,20 @@ class RecipeSelectionWindow:
         count = self.player_state.inventory.get(recipe.id, 0)
         label = f"{count}x {recipe.name}##{recipe.id}_rsel"
 
+        r, g, b, a = tier_color(recipe.tier)
+        draw_list = imgui.get_window_draw_list()
+        start_pos = imgui.get_cursor_screen_pos()
+        content_w = imgui.get_content_region_avail().x
+
         clicked, _ = imgui.selectable(label, False)
+
+        end_pos = imgui.get_cursor_screen_pos()
+        col = imgui.color_convert_float4_to_u32(imgui.ImVec4(r, g, b, a))
+        draw_list.add_rect_filled(
+            imgui.ImVec2(start_pos.x, start_pos.y),
+            imgui.ImVec2(start_pos.x + content_w, end_pos.y),
+            col)
+
         if clicked:
             self._on_left_click(recipe)
 
@@ -221,6 +236,39 @@ class RecipeSelectionWindow:
             self._on_right_click(recipe)
 
         self._draw_context_menu(recipe)
+
+    def _draw_assembler_status(self):
+        """Draw assembler machine status when in assembler mode."""
+        entity = self._assembler_entity
+        if entity is None:
+            return
+
+        imgui.text("Machine Status")
+        imgui.separator()
+
+        # Current recipe
+        if entity.state and entity.state.target_recipe_id is not None:
+            target = self.player_state.recipes.get(entity.state.target_recipe_id)
+            if target:
+                imgui.text(f"Recipe: {target.name}")
+            else:
+                imgui.text("Recipe: (unknown)")
+
+            # Materials remaining
+            if entity.state.remaining_cost:
+                remaining = {ct: n for ct, n in entity.state.remaining_cost.items() if n > 0}
+                if remaining:
+                    imgui.text("Remaining:")
+                    for ct_val, count in sorted(remaining.items()):
+                        imgui.text(f"  {CargoType(ct_val).name}: {count}")
+                else:
+                    imgui.text("Materials: Complete")
+        else:
+            imgui.text("Recipe: None")
+
+        imgui.text(f"Speed: {entity.speed:.4f}")
+        imgui.text(f"Productivity: {entity.productivity:.1f}")
+        imgui.separator()
 
     def frame(self):
         """Draw the recipe selection window if open."""
@@ -251,6 +299,10 @@ class RecipeSelectionWindow:
         self._hovered = imgui.is_window_hovered(
             imgui.HoveredFlags_.root_and_child_windows
             | imgui.HoveredFlags_.allow_when_blocked_by_popup)
+
+        # Assembler status panel (above recipe list)
+        if self.mode == "assembler":
+            self._draw_assembler_status()
 
         # Two-column layout
         if imgui.begin_table("recipe_cols", 2,

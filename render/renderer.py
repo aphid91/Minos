@@ -50,6 +50,14 @@ class GridRenderer:
         )
         self.port_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
+        # Pylon grid texture: uint8, one component per cell (0 = unpowered, 1 = powered)
+        self.pylon_texture = ctx.texture(
+            size=(board.width, board.height),
+            components=1,
+            dtype='u1'
+        )
+        self.pylon_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+
         # MINO_STRUCT — 2 floats per mino (hue + cargo_hue)
         self.mino_ssbo = ctx.buffer(reserve=MAX_MINOS * 8)
 
@@ -73,6 +81,7 @@ class GridRenderer:
             self.selection_grid_texture.release()
             self.ore_texture.release()
             self.port_texture.release()
+            self.pylon_texture.release()
 
             self.grid_texture = self.ctx.texture(
                 size=new_size, components=1, dtype='u4')
@@ -90,15 +99,20 @@ class GridRenderer:
                 size=new_size, components=1, dtype='u1')
             self.port_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
+            self.pylon_texture = self.ctx.texture(
+                size=new_size, components=1, dtype='u1')
+            self.pylon_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+
         # Force full re-upload on next render
         board._grid_dirty = True
         board._mino_data_dirty = True
         board._ore_dirty = True
         board._port_dirty = True
+        board._pylon_dirty = True
         selection._grid_dirty = True
 
     def render(self, selection_box=(0.0, 0.0, 0.0, 0.0),
-               pylon_overlay=None, demand_indicators=None):
+               demand_indicators=None):
         """Upload dirty data and render the grid through the camera."""
         # Upload grid if dirty
         if self.board._grid_dirty:
@@ -125,12 +139,16 @@ class GridRenderer:
             self.port_texture.write(self.board._port_grid.T.tobytes())
             self.board._port_dirty = False
 
+        # Upload pylon grid if dirty
+        if self.board._pylon_dirty:
+            self.pylon_texture.write(self.board._pylon_grid.T.tobytes())
+            self.board._pylon_dirty = False
+
         # Render through camera (pan/zoom/aspect + grid lookup in one pass)
         self.camera.render_grid(self.grid_texture, self.selection_grid_texture,
                                 self.mino_ssbo, self.ore_texture,
-                                self.port_texture,
+                                self.port_texture, self.pylon_texture,
                                 selection_box=selection_box,
-                                pylon_overlay=pylon_overlay,
                                 demand_indicators=demand_indicators or [])
 
     def reload(self):

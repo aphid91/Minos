@@ -15,7 +15,7 @@ from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBo
 from engine.challenge import Challenge, is_challenge_solved
 from engine.generator import generate_challenge
 from engine.minter import mint_recipe, compute_footprint, compute_adjacent_cells
-from engine.tick import _world_offset, PYLON_BASE_RADIUS
+from engine.tick import _world_offset, PYLON_BASE_RADIUS, expand_footprint
 from render import GridRenderer
 
 RESEARCH_BOARD_SIZE = 32
@@ -629,6 +629,17 @@ class Orchestrator:
         """Pipette: pick up the recipe of a board entity and enter place mode."""
         recipe_id = entity.recipe_id
         if recipe_id is None:
+            # Research board entities have no recipe; pipette by species instead
+            if self.board_mode == "research" and entity.minos:
+                species = entity.minos[0].species
+                if species is not None:  # skip white-line minos
+                    if self.mode == "place":
+                        self._place_cancel()
+                    if self._selected_entities:
+                        self._deselect_all()
+                        if self._selected_entities:
+                            self._delete_selection()
+                    self.enter_research_place_mode(species)
             return
 
         # Clean up current state
@@ -875,34 +886,39 @@ class Orchestrator:
             if 0 <= ox < grid.shape[0] and 0 <= oy < grid.shape[1]:
                 grid[ox, oy] = 1
 
-    # ── Pylon radius overlay ───────────────────────────────────
+    # ── Pylon power overlay ─────────────────────────────────────
 
-    def _compute_pylon_overlay(self):
-        """Compute pylon radius overlay for single-pylon selection.
+    def _recompute_pylon_grid(self):
+        """Recompute pylon power grid overlay for all selected pylons.
 
-        Returns (centroid_x, centroid_y, radius) or None.
+        Writes powered cells into board._pylon_grid using footprint
+        expansion (K orthogonal steps from pylon footprint).
         """
-        if len(self._selected_entities) != 1:
-            return None
+        grid = self.board._pylon_grid
+        grid[:] = 0
 
-        entity = next(iter(self._selected_entities.values()))
-        if entity.entity_type != EntityType.PYLON:
-            return None
+        w, h = self.board.width, self.board.height
 
-        cx, cy = 0.0, 0.0
-        count = 0
-        for mino in entity.minos:
-            for x, y in mino.world_cells():
-                cx += x + 0.5
-                cy += y + 0.5
-                count += 1
-        if count == 0:
-            return None
-        cx /= count
-        cy /= count
+        for entity in self._selected_entities.values():
+            if entity.entity_type != EntityType.PYLON:
+                continue
 
-        radius = entity.productivity * PYLON_BASE_RADIUS
-        return (cx, cy, radius)
+            footprint = set()
+            for mino in entity.minos:
+                for x, y in mino.world_cells():
+                    if 0 <= x < w and 0 <= y < h:
+                        footprint.add((int(x), int(y)))
+
+            if not footprint:
+                continue
+
+            k = int(entity.productivity * PYLON_BASE_RADIUS)
+            expanded = expand_footprint(footprint, k, w, h)
+
+            for x, y in expanded:
+                grid[x, y] = 1
+
+        self.board._pylon_dirty = True
 
     # ── Assembler recipe assignment ─────────────────────────────
 
@@ -1373,8 +1389,8 @@ class Orchestrator:
         # Recompute port grid for all entities
         self._recompute_port_grid()
 
-        # Compute pylon radius overlay for single-pylon selection
-        pylon_overlay = self._compute_pylon_overlay()
+        # Recompute pylon power grid for selected pylons
+        self._recompute_pylon_grid()
 
         # Compute demand indicators for research mode
         demand_indicators = None
@@ -1392,7 +1408,6 @@ class Orchestrator:
 
         # Render grid to offscreen framebuffer
         self.renderer.render(selection_box=selection_box,
-                             pylon_overlay=pylon_overlay,
                              demand_indicators=demand_indicators)
 
         # Restore default framebuffer for ImGui

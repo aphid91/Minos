@@ -7,6 +7,7 @@ and "Generate Challenge" button when research points are available.
 from imgui_bundle import imgui
 from engine.player_state import PlayerState
 from engine.entity_type import EntityType
+from tier_colors import tier_color
 
 
 class RecipeWindow:
@@ -27,6 +28,12 @@ class RecipeWindow:
             if imgui.collapsing_header(etype.name.capitalize(),
                                        imgui.TreeNodeFlags_.default_open):
                 for recipe in recipes:
+                    # Tier-colored background tint
+                    r, g, b, a = tier_color(recipe.tier)
+                    draw_list = imgui.get_window_draw_list()
+                    start_pos = imgui.get_cursor_screen_pos()
+                    content_w = imgui.get_content_region_avail().x
+
                     species_names = ", ".join(mt.species.name for mt in recipe.minos)
                     imgui.text(f"{recipe.name} (Tier {recipe.tier})")
                     imgui.text(f"  Species: {species_names}")
@@ -45,6 +52,14 @@ class RecipeWindow:
                         if rs.points > 0 and self.orchestrator is not None:
                             if imgui.button(f"Generate Challenge##{recipe.id}_gen"):
                                 self.orchestrator.spend_research_point(recipe.id)
+
+                    end_pos = imgui.get_cursor_screen_pos()
+                    col = imgui.color_convert_float4_to_u32(
+                        imgui.ImVec4(r, g, b, a))
+                    draw_list.add_rect_filled(
+                        imgui.ImVec2(start_pos.x, start_pos.y),
+                        imgui.ImVec2(start_pos.x + content_w, end_pos.y),
+                        col)
                     imgui.separator()
 
         imgui.end()

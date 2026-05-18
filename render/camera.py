@@ -176,9 +176,8 @@ class Camera:
         return (cell_x, cell_y)
 
     def render_grid(self, grid_texture, selection_grid_texture, mino_ssbo,
-                    ore_texture=None, port_texture=None,
+                    ore_texture=None, port_texture=None, pylon_texture=None,
                     selection_box=(0.0, 0.0, 0.0, 0.0),
-                    pylon_overlay=None,
                     demand_indicators=None):
         """Render the grid to the camera framebuffer with pan/zoom/aspect correction."""
         if self.program is None or self.vao is None:
@@ -191,19 +190,12 @@ class Camera:
         tryset(self.program, 'selection_grid_tex', 1)
         tryset(self.program, 'ore_tex', 2)
         tryset(self.program, 'port_tex', 3)
+        tryset(self.program, 'pylon_tex', 4)
         tryset(self.program, 'camera_center', (self.center_x, self.center_y))
         tryset(self.program, 'zoom', self.zoom)
         tryset(self.program, 'canvas_size', (float(grid_texture.size[0]), float(grid_texture.size[1])))
         tryset(self.program, 'target_size', (float(self.target_dimensions[0]), float(self.target_dimensions[1])))
         tryset(self.program, 'selection_box', selection_box)
-
-        # Pylon radius overlay uniforms
-        if pylon_overlay is not None:
-            tryset(self.program, 'pylon_center', (pylon_overlay[0], pylon_overlay[1]))
-            tryset(self.program, 'pylon_radius', pylon_overlay[2])
-            tryset(self.program, 'pylon_active', 1)
-        else:
-            tryset(self.program, 'pylon_active', 0)
 
         # Demand indicator uniforms (research board overlay)
         MAX_DEMANDS = 32
@@ -221,5 +213,7 @@ class Camera:
             ore_texture.use(location=2)
         if port_texture is not None:
             port_texture.use(location=3)
+        if pylon_texture is not None:
+            pylon_texture.use(location=4)
         mino_ssbo.bind_to_storage_buffer(0)
         self.vao.render(moderngl.TRIANGLES)

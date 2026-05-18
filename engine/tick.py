@@ -7,7 +7,6 @@ is the first implemented behavior.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -346,8 +345,32 @@ _POWER_GATED_TYPES = frozenset({
 })
 
 
+def expand_footprint(footprint, k, w, h):
+    """Expand a set of cells by k orthogonal steps within board bounds.
+
+    Returns the expanded set (including original footprint).
+    """
+    expanded = set(footprint)
+    frontier = set(footprint)
+    for _ in range(k):
+        next_frontier = set()
+        for x, y in frontier:
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < w and 0 <= ny < h and (nx, ny) not in expanded:
+                    expanded.add((nx, ny))
+                    next_frontier.add((nx, ny))
+        frontier = next_frontier
+        if not frontier:
+            break
+    return expanded
+
+
 def _compute_powered_cells(entity_board):
-    """Compute the set of cells within any pylon's radius disk.
+    """Compute the set of cells within any pylon's expanded footprint.
+
+    Each pylon's footprint is expanded by K orthogonal steps where
+    K = int(productivity * PYLON_BASE_RADIUS).
 
     Returns a frozenset of (x, y) tuples.
     """
@@ -358,34 +381,18 @@ def _compute_powered_cells(entity_board):
         if entity.entity_type != EntityType.PYLON:
             continue
 
-        # Compute footprint centroid (cell-center coords)
-        cx, cy = 0.0, 0.0
-        count = 0
+        # Collect pylon footprint cells
+        footprint = set()
         for mino in entity.minos:
             for x, y in mino.world_cells():
-                cx += x + 0.5
-                cy += y + 0.5
-                count += 1
-        if count == 0:
+                if 0 <= x < w and 0 <= y < h:
+                    footprint.add((int(x), int(y)))
+
+        if not footprint:
             continue
-        cx /= count
-        cy /= count
 
-        radius = entity.productivity * PYLON_BASE_RADIUS
-        r_sq = radius * radius
-
-        # Scan bounding box of the disk
-        min_x = max(0, int(math.floor(cx - radius)))
-        max_x = min(w - 1, int(math.floor(cx + radius)))
-        min_y = max(0, int(math.floor(cy - radius)))
-        max_y = min(h - 1, int(math.floor(cy + radius)))
-
-        for gx in range(min_x, max_x + 1):
-            for gy in range(min_y, max_y + 1):
-                dx = (gx + 0.5) - cx
-                dy = (gy + 0.5) - cy
-                if dx * dx + dy * dy <= r_sq:
-                    powered.add((gx, gy))
+        k = int(entity.productivity * PYLON_BASE_RADIUS)
+        powered |= expand_footprint(footprint, k, w, h)
 
     return frozenset(powered)
 

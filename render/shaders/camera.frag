@@ -9,9 +9,7 @@ uniform vec2 canvas_size;     // grid texture dimensions in pixels
 uniform vec2 target_size;     // render target dimensions in pixels
 uniform vec4 selection_box;   // (x0, y0, x1, y1) in grid-cell coords; vec4(0) = inactive
 uniform usampler2D port_tex;  // per-cell port overlay: 0=none, 1=output port
-uniform vec2 pylon_center;   // pylon centroid in cell-space (fractional)
-uniform float pylon_radius;  // pylon radius in cell units
-uniform int pylon_active;    // 0 = inactive, 1 = show radius overlay
+uniform usampler2D pylon_tex; // per-cell power overlay: 0=unpowered, 1=powered
 uniform int demand_count;    // 0..32: active demand indicators (research board)
 uniform vec3 demands[32];   // (frac_x, frac_y, hue) per demand indicator
 
@@ -182,20 +180,23 @@ void main() {
         }
     }
 
-    // ── Pylon radius overlay ─────────────────────────────────────
-    if (pylon_active != 0) {
-        vec2 frag_cell = canvas_uv * vec2(size);
-        float dist = distance(frag_cell, pylon_center);
-        if (dist <= pylon_radius) {
-            float alpha = 0.15;
-            // Soft fade at the edge
-            float edge = pylon_radius - dist;
-            if (edge < 0.5) {
-                alpha *= edge / 0.5;
+    // ── Pylon power overlay (cell-based) ─────────────────────────
+    uint pylon_val = texelFetch(pylon_tex, cell, 0).r;
+    if (pylon_val != 0u) {
+        // Softer alpha on edge cells (any orthogonal neighbor unpowered)
+        bool is_edge = false;
+        ivec2 dirs[4] = ivec2[4](ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1));
+        for (int i = 0; i < 4; i++) {
+            ivec2 nc = cell + dirs[i];
+            if (nc.x < 0 || nc.x >= size.x || nc.y < 0 || nc.y >= size.y
+                || texelFetch(pylon_tex, nc, 0).r == 0u) {
+                is_edge = true;
+                break;
             }
-            vec3 tint = vec3(0.2, 0.6, 1.0);  // blue tint for power
-            fragColor.rgb = mix(fragColor.rgb, tint, alpha);
         }
+        float alpha = is_edge ? 0.08 : 0.15;
+        vec3 tint = vec3(0.2, 0.6, 1.0);  // blue tint for power
+        fragColor.rgb = mix(fragColor.rgb, tint, alpha);
     }
 
     // ── Demand indicators (research board) ─────────────────────

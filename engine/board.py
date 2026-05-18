@@ -34,6 +34,10 @@ class MinoBoard:
         self._port_grid: np.ndarray = np.zeros((width, height), dtype=np.uint8)
         self._port_dirty: bool = True
 
+        # Pylon power overlay — uint8 per cell: 0 = unpowered, 1 = powered
+        self._pylon_grid: np.ndarray = np.zeros((width, height), dtype=np.uint8)
+        self._pylon_dirty: bool = True
+
     # ── Public API ────────────────────────────────────────────────
 
     def add(self, mino: Mino) -> bool:
