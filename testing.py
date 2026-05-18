@@ -1064,7 +1064,7 @@ def test_cargo_visual_sync():
     assert eb.mino_board._mino_data[m0_id, 1] == CARGO_HUES[CargoType.RED]
 
     # Fire ticks until cargo moves
-    for _ in range(4):
+    for _ in range(math.ceil(1./belts[0].speed)):
         tick(eb)
 
     # After move: belt 0 should have cargo_hue = -1.0, belt 1 should have RED hue

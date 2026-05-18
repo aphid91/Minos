@@ -49,6 +49,9 @@ class EntityBoard:
         self._entities[entity_id] = entity
         for mino in entity.minos:
             self._mino_to_entity[mino._id] = entity_id
+            # MINO_STRUCT — write entity_id into GPU mirror
+            self.mino_board._mino_data[mino._id, 2] = float(entity_id)
+        self.mino_board._mino_data_dirty = True
 
         # Sync cargo visuals if entity has cargo
         if entity.cargo is not None:
@@ -68,7 +71,6 @@ class EntityBoard:
         for mino in entity.minos:
             self.mino_board.remove(mino._id)
             self._mino_to_entity.pop(mino._id, None)
-
         del self._entities[entity_id]
         return entity
 

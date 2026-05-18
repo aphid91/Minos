@@ -58,8 +58,8 @@ class GridRenderer:
         )
         self.pylon_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
 
-        # MINO_STRUCT — 2 floats per mino (hue + cargo_hue)
-        self.mino_ssbo = ctx.buffer(reserve=MAX_MINOS * 8)
+        # MINO_STRUCT — 3 floats per mino (hue + cargo_hue + entity_id)
+        self.mino_ssbo = ctx.buffer(reserve=MAX_MINOS * 12)
 
         # Camera owns the render target framebuffer
         self.camera = Camera(ctx, viewport_size)

@@ -18,9 +18,10 @@ class MinoBoard:
         self._minos: dict[int, Mino] = {}
         self._graph: dict[int, set[int]] = {}
 
-        # MINO_STRUCT — 2 floats per mino: [hue, cargo_hue]
+        # MINO_STRUCT — 3 floats per mino: [hue, cargo_hue, entity_id]
         # cargo_hue: -1.0 = no cargo, 0.0..1.0 = cargo hue, 1.0 = electron (white)
-        self._mino_data: np.ndarray = np.full((MAX_MINOS, 2), -1.0, dtype=np.float32)
+        # entity_id: 0.0 = no entity, >0 = entity ID (set by EntityBoard)
+        self._mino_data: np.ndarray = np.full((MAX_MINOS, 3), -1.0, dtype=np.float32)
         self._mino_data_dirty: bool = True
         self._grid_dirty: bool = True
 
@@ -77,6 +78,7 @@ class MinoBoard:
         # MINO_STRUCT
         self._mino_data[mino_id, 0] = mino.hue
         self._mino_data[mino_id, 1] = -1.0  # no cargo
+        self._mino_data[mino_id, 2] = 0.0   # entity_id (set by EntityBoard)
         self._mino_data_dirty = True
         self._grid_dirty = True
 

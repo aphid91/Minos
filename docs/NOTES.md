@@ -218,9 +218,10 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 - The orchestrator's `_selected_entities` dict holds Entity objects while their minos are in the SelectionBoard. Entities move between `entity_board._entities` and `_selected_entities` as they are selected/deselected.
 
 ### Mino Data (GPU Mirror)
-- `MinoBoard._mino_data`: `np.float32` array of shape `(MAX_MINOS, 2)`. Allocated once, never reallocated.
-- Index 0 is unused (ID 0 = empty). `_mino_data[mino_id, 0]` = hue, `_mino_data[mino_id, 1]` = cargo_hue.
+- `MinoBoard._mino_data`: `np.float32` array of shape `(MAX_MINOS, 3)`. Allocated once, never reallocated.
+- Index 0 is unused (ID 0 = empty). `_mino_data[mino_id, 0]` = hue, `_mino_data[mino_id, 1]` = cargo_hue, `_mino_data[mino_id, 2]` = entity_id.
 - `cargo_hue`: -1.0 = no cargo (sentinel), 0.0..1.0 = cargo hue, 1.0 = electron (rendered white).
+- `entity_id`: 0.0 = no entity, >0 = the entity ID that owns this mino. Written by EntityBoard on add/remove.
 - `_mino_data_dirty` / `_grid_dirty` flags gate GPU uploads. Set `True` on add/remove/cargo change, cleared by the renderer after upload.
 - Marked with `// MINO_STRUCT` sentinels -- grep for this to find all sites that bake in the struct layout.
 
@@ -256,7 +257,7 @@ Selected entities' minos live on the `SelectionBoard` and may overlap board mino
 - **Grid texture**: `usampler2D`, size `(width, height)`, 1 component, `u4` dtype. NEAREST filtering. Texture unit 0.
 - **Selection grid texture**: same format/size, for the selection overlay. Texture unit 1.
 - **Ore texture**: `usampler2D`, size `(width, height)`, 1 component, `u1` dtype. 0=no ore, 1-8=CargoType+1. Texture unit 2.
-- **Mino SSBO**: `std430` buffer, binding 0. `MAX_MINOS * 8` bytes (two floats per mino: hue + cargo_hue). `// MINO_STRUCT`
+- **Mino SSBO**: `std430` buffer, binding 0. `MAX_MINOS * 12` bytes (three floats per mino: hue + cargo_hue + entity_id). `// MINO_STRUCT`
 - **Pylon texture**: `usampler2D`, size `(width, height)`, 1 component, `u1` dtype. 0=unpowered, 1=powered. Texture unit 4.
 - **Camera**: owns the render target framebuffer (RGBA texture), the shader program, and the fullscreen-quad VAO.
 

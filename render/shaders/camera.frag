@@ -17,6 +17,7 @@ uniform vec3 demands[32];   // (frac_x, frac_y, hue) per demand indicator
 struct Mino {
     float hue;
     float cargo_hue;  // -1.0 = no cargo, 0.0..1.0 = cargo hue, 1.0 = electron (white)
+    float entity_id;  // 0.0 = no entity, >0 = entity ID
 };
 
 // MINO_STRUCT
@@ -27,6 +28,125 @@ layout(std430, binding = 0) readonly buffer MinoBuffer {
 in vec2 uv;
 out vec4 fragColor;
 
+// ── Border helpers ───────────────────────────────────────────────
+// neighbor_index: 0=N(+Y), 1=E(+X), 2=S(-Y), 3=W(-X)
+const ivec2 NEIGHBOR_OFFSETS[8] = ivec2[8](
+    ivec2(0, 1),   // 0 = North
+    ivec2(1, 0),   // 1 = East
+    ivec2(0, -1),  // 2 = South
+    ivec2(-1, 0),   // 3 = West
+    ivec2(1, 1),   // 4 = North East
+    ivec2(1, -1),   // 5 = South East
+    ivec2(-1, -1),  // 6 = South West
+    ivec2(-1, 1)   // 7 = North West
+);
+
+float get_entity_id(uint mino_id) {
+    if (mino_id == 0u) return 0.0;
+    return minos[mino_id].entity_id;
+}
+
+uint get_neighbor_mino_id(ivec2 cell, int neighbor_index,usampler2D ntex) {
+    ivec2 nc = cell + NEIGHBOR_OFFSETS[neighbor_index];
+    ivec2 sz = textureSize(grid_tex, 0);
+    if (nc.x < 0 || nc.x >= sz.x || nc.y < 0 || nc.y >= sz.y)
+        return 0u;
+    return texelFetch(ntex, nc, 0).r;
+}
+// ─ Border overlay ──────────────────────────────────────────────//BORDER WEIGHT LOOK HERE
+    vec3 border_overlay(ivec2 cell, uint mino_id,vec2 uv, usampler2D ntex){
+        float entity_id = get_entity_id(mino_id);
+        uint nmid = get_neighbor_mino_id(cell,0,ntex);//neighbor ids
+        uint emid = get_neighbor_mino_id(cell,1,ntex);
+        uint smid = get_neighbor_mino_id(cell,2,ntex);
+        uint wmid = get_neighbor_mino_id(cell,3,ntex);
+
+
+        uint nemid = get_neighbor_mino_id(cell,4,ntex);
+        uint semid = get_neighbor_mino_id(cell,5,ntex);
+        uint swmid = get_neighbor_mino_id(cell,6,ntex);
+        uint nwmid = get_neighbor_mino_id(cell,7,ntex);
+
+        float neid = get_entity_id(nmid); //neighbor entity ids
+        float eeid = get_entity_id(emid);
+        float seid = get_entity_id(smid);
+        float weid = get_entity_id(wmid);
+
+
+        float neeid = get_entity_id(nemid); 
+        float seeid = get_entity_id(semid);
+        float sweid = get_entity_id(swmid);
+        float nweid = get_entity_id(nwmid);
+        float dt_entity = 999;
+        float dt_mino = 999;
+        float dt_cell = 999;
+
+        float ndt_cell = 1-uv.y;
+        float edt_cell = 1-uv.x;
+        float sdt_cell = uv.y;
+        float wdt_cell = uv.x;
+
+        float nedt_corner = max(abs(uv.x-1),abs(uv.y-1));//length(uv-vec2(1));
+        float sedt_corner = max(abs(uv.x-1),abs(uv.y));//length(uv-vec2(1,0));
+        float swdt_corner = max(abs(uv.x),abs(uv.y));//length(uv-vec2(0,0));
+        float nwdt_corner = max(abs(uv.x),abs(uv.y-1));//length(uv-vec2(0,1));
+
+        if(nmid != mino_id){
+            dt_mino = min(dt_mino,ndt_cell);
+        }
+        if(neid != entity_id){
+            dt_entity = min(dt_entity,ndt_cell);
+        }
+        if(emid != mino_id){
+            dt_mino = min(dt_mino,edt_cell);
+        }
+        if(eeid != entity_id){
+            dt_entity = min(dt_entity,edt_cell);
+        }
+        if(smid != mino_id){
+            dt_mino = min(dt_mino,sdt_cell);
+        }
+        if(seid != entity_id){
+            dt_entity = min(dt_entity,sdt_cell);
+        }
+        if(wmid != mino_id){
+            dt_mino = min(dt_mino,wdt_cell);
+        }
+        if(weid != entity_id){
+            dt_entity = min(dt_entity,wdt_cell);
+        }
+
+        //CORNERS
+        if(nemid != mino_id){
+            dt_mino = min(dt_mino,nedt_corner);
+        }
+        if(neeid != entity_id){
+            dt_entity = min(dt_entity,nedt_corner);
+        }
+        if(semid != mino_id){
+            dt_mino = min(dt_mino,sedt_corner);
+        }
+        if(seeid != entity_id){
+            dt_entity = min(dt_entity,sedt_corner);
+        }
+        if(swmid != mino_id){
+            dt_mino = min(dt_mino,swdt_corner);
+        }
+        if(sweid != entity_id){
+            dt_entity = min(dt_entity,swdt_corner);
+        }
+        if(nwmid != mino_id){
+            dt_mino = min(dt_mino,nwdt_corner);
+        }
+        if(nweid != entity_id){
+            dt_entity = min(dt_entity,nwdt_corner);
+        } 
+        
+
+
+        dt_cell = min(min(ndt_cell,edt_cell),min(sdt_cell,wdt_cell));       
+        return vec3(dt_cell,dt_mino,dt_entity).zzz;
+    }
 // Ore hue lookup: index = ore_value - 1 (CargoType enum order: RED=0..PURPLE=6)
 const float ORE_HUES[7] = float[7](
     0.0,    // RED
@@ -93,6 +213,8 @@ void main() {
         vec3 base = hsv2rgb(vec3(hue, 0.8, 1.0));
         vec3 tint = (board_id != 0u) ? vec3(1.0, 0.0, 0.0) : vec3(1.0, 1.0, 1.0);
         fragColor = vec4(mix(base, tint, 0.6), 1.0);
+        vec3 borders = border_overlay(cell,sel_id,cell_frac,selection_grid_tex);
+        fragColor -= vec4(min(vec3(1),borders.xyz*2),0);
     } else if (board_id != 0u) {
         // MINO_STRUCT
         float hue = minos[board_id].hue;
@@ -121,6 +243,8 @@ void main() {
         } else {
             fragColor = vec4(base, 1.0);
         }
+        vec3 borders = border_overlay(cell,board_id,cell_frac,grid_tex);
+        fragColor -= vec4(min(vec3(1),borders.xyz*2),0);
     } else {
         // Empty cell: check for ore
         uint ore_val = texelFetch(ore_tex, cell, 0).r;
