@@ -175,10 +175,48 @@ class Camera:
 
         return (cell_x, cell_y)
 
+    def grid_to_screen(self, cell_x: float, cell_y: float,
+                       canvas_size: tuple[float, float]) -> tuple[float, float]:
+        """Convert fractional grid-cell coords to viewport-pixel coords.
+
+        Inverse of screen_to_grid(). Returns (screen_x, screen_y) where
+        (0,0) is top-left of the viewport image.
+        """
+        tw, th = float(self.target_dimensions[0]), float(self.target_dimensions[1])
+        cw, ch = float(canvas_size[0]), float(canvas_size[1])
+
+        # Cell -> canvas UV
+        canvas_uv_x = cell_x / cw
+        canvas_uv_y = cell_y / ch
+
+        # canvas_uv = ndc / (2*zoom) + center  =>  ndc = (canvas_uv - center) * 2 * zoom
+        ndc_x = (canvas_uv_x - self.center_x) * 2.0 * self.zoom
+        ndc_y = (canvas_uv_y - self.center_y) * 2.0 * self.zoom
+
+        # Undo aspect ratio correction (inverse of forward transform)
+        target_aspect = tw / th
+        canvas_aspect = cw / ch
+        ratio = target_aspect / canvas_aspect
+
+        if ratio > 1.0:
+            ndc_x /= ratio
+        else:
+            ndc_y *= ratio
+
+        # NDC -> UV [0,1]
+        uv_x = ndc_x / 2.0 + 0.5
+        uv_y = ndc_y / 2.0 + 0.5
+
+        # UV -> screen pixels (with Y flip: uv_y=1 -> screen_y=0)
+        screen_x = uv_x * tw
+        screen_y = (1.0 - uv_y) * th
+
+        return (screen_x, screen_y)
+
     def render_grid(self, grid_texture, selection_grid_texture, mino_ssbo,
                     ore_texture=None, port_texture=None, pylon_texture=None,
                     selection_box=(0.0, 0.0, 0.0, 0.0),
-                    demand_indicators=None):
+                    overlay_circles=None):
         """Render the grid to the camera framebuffer with pan/zoom/aspect correction."""
         if self.program is None or self.vao is None:
             return
@@ -197,15 +235,15 @@ class Camera:
         tryset(self.program, 'target_size', (float(self.target_dimensions[0]), float(self.target_dimensions[1])))
         tryset(self.program, 'selection_box', selection_box)
 
-        # Demand indicator uniforms (research board overlay)
-        MAX_DEMANDS = 32
-        demand_data = list(demand_indicators or [])
-        demand_count = min(len(demand_data), MAX_DEMANDS)
-        demand_data = demand_data[:MAX_DEMANDS]
-        while len(demand_data) < MAX_DEMANDS:
-            demand_data.append((0.0, 0.0, 0.0))
-        tryset(self.program, 'demand_count', demand_count)
-        tryset(self.program, 'demands', demand_data)
+        # Overlay circle uniforms (variable-radius circles)
+        MAX_OVERLAYS = 64
+        overlay_data = list(overlay_circles or [])
+        overlay_count = min(len(overlay_data), MAX_OVERLAYS)
+        overlay_data = overlay_data[:MAX_OVERLAYS]
+        while len(overlay_data) < MAX_OVERLAYS:
+            overlay_data.append((0.0, 0.0, 0.0, 0.0))
+        tryset(self.program, 'overlay_count', overlay_count)
+        tryset(self.program, 'overlays', overlay_data)
 
         grid_texture.use(location=0)
         selection_grid_texture.use(location=1)

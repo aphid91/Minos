@@ -21,6 +21,7 @@ class ViewportWindow:
         self.viewport_hovered: bool = False
         self.viewport_size: tuple[int, int] = (800, 600)
         self.viewport_mouse: tuple[float, float] = (0.0, 0.0)
+        self.image_min: tuple[float, float] = (0.0, 0.0)
 
     # ── Event routing (called by UIBase callback hooks) ────────────
 
@@ -53,11 +54,23 @@ class ViewportWindow:
             # Compute viewport-relative mouse position
             self.viewport_hovered = imgui.is_item_hovered()
             image_min = imgui.get_item_rect_min()
+            self.image_min = (image_min.x, image_min.y)
             mouse_screen = imgui.get_mouse_pos()
             self.viewport_mouse = (
                 mouse_screen.x - image_min.x,
                 mouse_screen.y - image_min.y,
             )
+
+            # Render text overlay labels (must happen inside imgui frame)
+            orch = self.orchestrator
+            if (orch._show_overlay_text
+                    and orch._current_overlay_labels):
+                orch.text_overlay.render(
+                    orch._current_overlay_labels,
+                    self.renderer.camera,
+                    (float(orch.board.width), float(orch.board.height)),
+                    self.image_min,
+                )
         else:
             self.viewport_hovered = False
         imgui.end()

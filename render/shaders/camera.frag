@@ -10,8 +10,8 @@ uniform vec2 target_size;     // render target dimensions in pixels
 uniform vec4 selection_box;   // (x0, y0, x1, y1) in grid-cell coords; vec4(0) = inactive
 uniform usampler2D port_tex;  // per-cell port overlay: 0=none, 1=output port
 uniform usampler2D pylon_tex; // per-cell power overlay: 0=unpowered, 1=powered
-uniform int demand_count;    // 0..32: active demand indicators (research board)
-uniform vec3 demands[32];   // (frac_x, frac_y, hue) per demand indicator
+uniform int overlay_count;    // 0..64: active overlay circles
+uniform vec4 overlays[64];   // (frac_x, frac_y, hue, radius) per overlay circle
 
 // MINO_STRUCT
 struct Mino {
@@ -145,7 +145,7 @@ uint get_neighbor_mino_id(ivec2 cell, int neighbor_index,usampler2D ntex) {
 
 
         dt_cell = min(min(ndt_cell,edt_cell),min(sdt_cell,wdt_cell));       
-        return vec3(dt_cell,dt_mino,dt_entity).zzz;
+        return vec3(dt_cell,dt_mino,dt_entity).xyz;
     }
 // Ore hue lookup: index = ore_value - 1 (CargoType enum order: RED=0..PURPLE=6)
 const float ORE_HUES[7] = float[7](
@@ -323,17 +323,19 @@ void main() {
         fragColor.rgb = mix(fragColor.rgb, tint, alpha);
     }
 
-    // ── Demand indicators (research board) ─────────────────────
-    // Each demand is a small colored circle at a sub-cell position.
-    // Color = demanded species hue. Position pre-computed on CPU.
-    for (int i = 0; i < demand_count; i++) {
-        vec2 demand_pos = demands[i].xy;   // fractional cell-space position
-        float demand_hue = demands[i].z;
+    // ── Overlay circles ────────────────────────────────────────
+    // Each overlay is a colored circle at a fractional cell-space position.
+    // Radius is per-circle (variable size). Position pre-computed on CPU.
+    for (int i = 0; i < overlay_count; i++) {
+        vec2 circle_pos = overlays[i].xy;
+        float circle_hue = overlays[i].z;
+        float circle_radius = overlays[i].w;
         vec2 frag_cell = canvas_uv * vec2(size);
-        float dist = distance(frag_cell, demand_pos);
-        if (dist < 0.12) {
-            vec3 demand_color = hsv2rgb(vec3(demand_hue, 0.9, 1.0));
-            fragColor = vec4(demand_color, 1.0);
+        float dist = distance(frag_cell, circle_pos);
+        if (dist < circle_radius) {
+            vec3 circle_color = hsv2rgb(vec3(circle_hue, 0.9, 1.0));
+            float edge = smoothstep(circle_radius - 0.03, circle_radius, dist);
+            fragColor = vec4(mix(circle_color, circle_color * 0.5, edge), 1.0);
         }
     }
 }

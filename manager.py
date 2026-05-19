@@ -1,3 +1,4 @@
+import math
 import glfw
 from ui import UIBase
 from viewport import ViewportWindow
@@ -5,6 +6,7 @@ from inventory_window import InventoryWindow
 from recipe_window import RecipeWindow
 from toolbar_window import ToolbarWindow
 from recipe_selection_window import RecipeSelectionWindow
+from text_overlay import TextOverlay
 import random as _random
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
                     PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
@@ -18,8 +20,21 @@ from engine.minter import mint_recipe, compute_footprint, compute_adjacent_cells
 from engine.tick import _world_offset, PYLON_BASE_RADIUS, expand_footprint
 from render import GridRenderer
 
-RESEARCH_BOARD_SIZE = 32
 
+def _polygon_offsets(n: int, spacing: float) -> list[tuple[float, float]]:
+    """Return n offsets arranged in a regular polygon (or centered for n=1)."""
+    if n == 1:
+        return [(0.0, 0.0)]
+    if n == 2:
+        return [(-spacing / 2, 0.0), (spacing / 2, 0.0)]
+    offsets = []
+    for i in range(n):
+        angle = 2.0 * math.pi * i / n - math.pi / 2  # start from top
+        offsets.append((spacing * math.cos(angle), spacing * math.sin(angle)))
+    return offsets
+
+RESEARCH_BOARD_SIZE = 32
+MINO_BOARD_SIZE = 1024
 CLICK_DRAG_THRESHOLD_PX = 4
 
 
@@ -27,10 +42,10 @@ class Orchestrator:
     def __init__(self, window, ctx):
         self.window = window
         self.ctx = ctx
-        mino_board = MinoBoard(64, 64)
+        mino_board = MinoBoard(MINO_BOARD_SIZE,MINO_BOARD_SIZE)
         self.entity_board = EntityBoard(mino_board)
         self.board = mino_board  # alias for renderer/UI access
-        self.selection = SelectionBoard(64, 64)
+        self.selection = SelectionBoard(MINO_BOARD_SIZE,MINO_BOARD_SIZE)
 
         # Entity selection tracking: entity_id -> Entity
         # Holds Entity objects while their minos are in the SelectionBoard.
@@ -90,6 +105,14 @@ class Orchestrator:
         # Camera state saved per board mode
         self._game_camera_state: tuple[float, float, float] = (0.5, 0.5, 1.0)
         self._research_camera_state: tuple[float, float, float] = (0.5, 0.5, 2.0)
+
+        # Info overlay state
+        self._show_overlay_circles: bool = True
+        self._show_overlay_text: bool = True
+        self._current_overlay_labels: list = []
+        self.text_overlay = TextOverlay()
+        self.research_circle_radius: float = 0.375   # ~3/4 cell diameter / 2
+        self.game_circle_radius: float = 0.75        # 1.5 cell diameter / 2
 
         # Renderer
         w, h = glfw.get_framebuffer_size(window)
@@ -1237,45 +1260,89 @@ class Orchestrator:
 
     # ── Demand indicators (research board) ────────────────────
 
-    def _compute_demand_indicators(self) -> list[tuple[float, float, float]]:
-        """Compute demand indicator data for the shader.
+    def _compute_overlays(self) -> tuple[list, list]:
+        """Compute overlay circles and text labels for the current board mode.
 
-        Returns list of (frac_x, frac_y, hue) where frac_x/frac_y are
-        fractional cell-space positions (cell_x + sub_offset).
+        Returns (circles, labels) where:
+          circles: list of (frac_x, frac_y, hue, radius) for the shader
+          labels:  list of (cell_x, cell_y, text, r, g, b) for imgui text
         """
+        if self.board_mode == "research":
+            return self._compute_research_overlays()
+        else:
+            return self._compute_game_overlays()
+
+    def _compute_research_overlays(self) -> tuple[list, list]:
+        """Research mode: demand circles arranged in polygon layout per entity."""
         if self._active_challenge is None:
-            return []
+            return [], []
 
         all_demands = compute_all_demands(self._active_challenge, self.board)
-        indicators: list[tuple[float, float, float]] = []
 
-        # Sub-cell offsets for up to 4 demand indicators per cell
-        OFFSETS = [(0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)]
+        # Aggregate demands by entity
+        entity_demands: dict[int, dict[int, int]] = {}
+        entity_map: dict[int, Entity] = {}
 
         for mino_id, status in all_demands:
-            mino = self.board._minos.get(mino_id)
-            if mino is None:
+            entity_id = self.entity_board._mino_to_entity.get(mino_id)
+            if entity_id is None:
                 continue
-            cells = mino.world_cells()
-            if len(cells) == 0:
+            entity = self.entity_board._entities.get(entity_id)
+            if entity is None:
                 continue
+            entity_map[entity_id] = entity
+            if entity_id not in entity_demands:
+                entity_demands[entity_id] = {}
+            for species_id, count in status.items():
+                if count > 0:
+                    entity_demands[entity_id][species_id] = (
+                        entity_demands[entity_id].get(species_id, 0) + count
+                    )
 
-            # Distribute demand dots across the mino's cells
-            demand_items = [(sid, cnt) for sid, cnt in status.items() if cnt > 0]
-            for i, (species_id, _count) in enumerate(demand_items):
+        circles = []
+        labels = []
+        radius = self.research_circle_radius
+        spacing = radius * 2.2  # circle diameter + small gap
+
+        for entity_id, demands in entity_demands.items():
+            entity = entity_map[entity_id]
+            cx, cy = entity.centroid()
+
+            demand_items = [(sid, cnt) for sid, cnt in demands.items() if cnt > 0]
+            n = min(len(demand_items), 7)
+            offsets = _polygon_offsets(n, spacing)
+
+            for i in range(n):
+                species_id, count = demand_items[i]
                 sp = SPECIES_BY_ID.get(species_id)
                 if sp is None:
                     continue
-                # Pick which cell and which sub-offset
-                cell_idx = i // len(OFFSETS)
-                off_idx = i % len(OFFSETS)
-                if cell_idx >= len(cells):
-                    cell_idx = len(cells) - 1
-                cx, cy = cells[cell_idx]
-                off_x, off_y = OFFSETS[off_idx]
-                indicators.append((float(cx) + off_x, float(cy) + off_y, sp.hue))
+                dx, dy = offsets[i]
+                circles.append((cx + dx, cy + dy, sp.hue, radius))
+                labels.append((cx + dx, cy + dy, str(count), 1.0, 1.0, 1.0))
 
-        return indicators
+        return circles[:64], labels[:64]
+
+    def _compute_game_overlays(self) -> tuple[list, list]:
+        """Game mode: assembler recipe circles with tier digit."""
+        circles = []
+        labels = []
+        radius = self.game_circle_radius
+
+        for entity in self._game_entity_board._entities.values():
+            if entity.entity_type != EntityType.ASSEMBLER:
+                continue
+            if entity.state is None or entity.state.target_recipe_id is None:
+                continue
+            recipe = self.player_state.recipes.get(entity.state.target_recipe_id)
+            if recipe is None or not recipe.minos:
+                continue
+            cx, cy = entity.centroid()
+            hue = recipe.minos[0].species.hue if recipe.minos[0].species else 0.0
+            circles.append((cx, cy, hue, radius))
+            labels.append((cx, cy, str(recipe.tier), 1.0, 1.0, 1.0))
+
+        return circles[:64], labels[:64]
 
     # ── Tick control ─────────────────────────────────────────────
 
@@ -1392,23 +1459,28 @@ class Orchestrator:
         # Recompute pylon power grid for selected pylons
         self._recompute_pylon_grid()
 
-        # Compute demand indicators for research mode
-        demand_indicators = None
-        if self.board_mode == "research" and self._active_challenge is not None:
-            demand_indicators = self._compute_demand_indicators()
+        # Compute overlay circles and text labels
+        overlay_circles, overlay_labels = self._compute_overlays()
 
-        # I/O pick mode: highlight unpicked adjacent cells via demand indicators
+        if not self._show_overlay_circles:
+            overlay_circles = []
+
+        # I/O pick mode: highlight unpicked adjacent cells via overlay circles
         if self.mode == "io_pick" and self._io_pick_adjacent is not None:
-            io_indicators = []
+            io_circles = []
             picked = set(self._io_pick_outputs)
             for x, y in self._io_pick_adjacent:
-                if (x, y) not in picked and len(io_indicators) < 32:
-                    io_indicators.append((float(x) + 0.5, float(y) + 0.5, 0.5))
-            demand_indicators = io_indicators
+                if (x, y) not in picked and len(io_circles) < 64:
+                    io_circles.append((float(x) + 0.5, float(y) + 0.5, 0.5, 0.12))
+            overlay_circles = io_circles
+            overlay_labels = []
+
+        # Store labels for text overlay rendering (read by viewport.frame())
+        self._current_overlay_labels = overlay_labels if self._show_overlay_text else []
 
         # Render grid to offscreen framebuffer
         self.renderer.render(selection_box=selection_box,
-                             demand_indicators=demand_indicators)
+                             overlay_circles=overlay_circles)
 
         # Restore default framebuffer for ImGui
         self.ctx.screen.use()

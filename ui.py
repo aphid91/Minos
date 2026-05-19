@@ -165,6 +165,14 @@ class UIBase:
                 imgui.text(f"  Mino {mino_id}: {len(mino.shape)} cells, "
                            f"{len(neighbs)} neighbors")
 
+            # ── Overlay toggles ──────────────────────────────────
+            imgui.separator()
+            imgui.text("Overlay")
+            _, orch._show_overlay_circles = imgui.checkbox(
+                "Shader Circles", orch._show_overlay_circles)
+            _, orch._show_overlay_text = imgui.checkbox(
+                "Text Labels", orch._show_overlay_text)
+
             if orch.board_mode == "game":
                 self._draw_game_panels(orch)
             else:

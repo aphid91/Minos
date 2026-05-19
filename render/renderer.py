@@ -112,7 +112,7 @@ class GridRenderer:
         selection._grid_dirty = True
 
     def render(self, selection_box=(0.0, 0.0, 0.0, 0.0),
-               demand_indicators=None):
+               overlay_circles=None):
         """Upload dirty data and render the grid through the camera."""
         # Upload grid if dirty
         if self.board._grid_dirty:
@@ -149,7 +149,7 @@ class GridRenderer:
                                 self.mino_ssbo, self.ore_texture,
                                 self.port_texture, self.pylon_texture,
                                 selection_box=selection_box,
-                                demand_indicators=demand_indicators or [])
+                                overlay_circles=overlay_circles or [])
 
     def reload(self):
         """Hot-reload shaders."""

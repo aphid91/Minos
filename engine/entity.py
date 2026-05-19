@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from .mino import Mino, IdProvider
 
 MAX_ENTITIES = 12000
@@ -75,6 +77,15 @@ class Entity:
     def release(self) -> None:
         """Return this entity's ID to the pool. Does NOT release mino IDs."""
         entity_id_provider.release(self._id)
+
+    def centroid(self) -> tuple[float, float]:
+        """Average of all world cells + 0.5 to center within cells."""
+        all_cells = [mino.world_cells() for mino in self.minos]
+        if not all_cells:
+            return (0.0, 0.0)
+        stacked = np.vstack(all_cells)
+        mean = stacked.mean(axis=0)
+        return (float(mean[0]) + 0.5, float(mean[1]) + 0.5)
 
     def __repr__(self) -> str:
         return (f"Entity(id={self._id}, minos={len(self.minos)}, "

@@ -66,7 +66,7 @@ The grid uses `_grid[x, y]` convention (x is first axis). GPU upload transposes 
 
 ## Rendering
 
-Grid texture + mino SSBO + single fragment shader pass. The shader converts cell IDs to colors via SSBO lookup, composites selection overlay, cargo dots, port diamonds, pylon radius disk, demand indicators, and ore tints. All sites assuming the SSBO layout are marked `MINO_STRUCT`.
+Grid texture + mino SSBO + single fragment shader pass. The shader converts cell IDs to colors via SSBO lookup, composites selection overlay, cargo dots, port diamonds, pylon radius disk, overlay circles, and ore tints. Text labels are rendered via imgui foreground drawlist (`text_overlay.py`). All sites assuming the SSBO layout are marked `MINO_STRUCT`.
 
 **Per-frame flow** (`Orchestrator.frame()`): camera update (WASD pan) -> resize check -> state machine update (drag/move/place) -> compute overlays (selection box, port cells, pylon disk) -> `renderer.render()` uploads dirty data and draws -> restore default framebuffer -> `ui.frame()` draws all imgui panels.
 
@@ -74,7 +74,7 @@ Grid texture + mino SSBO + single fragment shader pass. The shader converts cell
 
 **MINO_STRUCT convention**: Every site that bakes in the per-mino data layout is marked `// MINO_STRUCT` (GLSL) or `# MINO_STRUCT` (Python). To add a field: grep `MINO_STRUCT`, update the GLSL struct, SSBO buffer size, CPU-side `_mino_data`, `Board.add()` writes, and all reads. Mind std430 alignment.
 
-**Overlays** are uniform-based (not texture-based): port diamonds via `port_count`/`ports[8]`, pylon radius via `pylon_center`/`pylon_radius`/`pylon_active`, demand indicators via `demand_count`/`demands[32]`. All follow the same pattern: CPU pre-computes positions, uploads as vec3 uniforms, shader renders shapes. Only active for single-entity selection (ports, pylon) or research board (demands).
+**Overlays** are uniform-based (not texture-based): port diamonds via `port_count`/`ports[8]`, pylon radius via `pylon_center`/`pylon_radius`/`pylon_active`, overlay circles via `overlay_count`/`overlays[64]` vec4 (x, y, hue, radius). All follow the same pattern: CPU pre-computes positions, uploads as uniforms, shader renders shapes. Overlay circles are used in both modes: research (demand circles in polygon layout per entity) and game (assembler recipe circles). Text labels are rendered via `text_overlay.py` using imgui foreground drawlist and `Camera.grid_to_screen()`. Both shader circles and text labels are independently toggleable via Board Info debug checkboxes.
 
 ## Dual Board Mode
 
