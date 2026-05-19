@@ -214,7 +214,9 @@ void main() {
         vec3 tint = (board_id != 0u) ? vec3(1.0, 0.0, 0.0) : vec3(1.0, 1.0, 1.0);
         fragColor = vec4(mix(base, tint, 0.6), 1.0);
         vec3 borders = border_overlay(cell,sel_id,cell_frac,selection_grid_tex);
-        fragColor -= vec4(min(vec3(1),borders.xyz*2),0);
+        float border_dist = min(borders.x+.1,min(borders.y+.05,borders.z));
+        fragColor *= min(border_dist*7,1);
+        //fragColor -= vec4(min(vec3(1),borders.xyz*2),0);
     } else if (board_id != 0u) {
         // MINO_STRUCT
         float hue = minos[board_id].hue;
@@ -244,7 +246,9 @@ void main() {
             fragColor = vec4(base, 1.0);
         }
         vec3 borders = border_overlay(cell,board_id,cell_frac,grid_tex);
-        fragColor -= vec4(min(vec3(1),borders.xyz*2),0);
+        float border_dist = min(borders.x+.1,min(borders.y+.05,borders.z));
+        fragColor *= min(border_dist*7,1);
+        //fragColor -= vec4(min(vec3(1),borders.xyz*2),0);
     } else {
         // Empty cell: check for ore
         uint ore_val = texelFetch(ore_tex, cell, 0).r;

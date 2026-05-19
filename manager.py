@@ -14,6 +14,7 @@ from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBo
                     EntityType, create_starting_recipes, tick,
                     AssemblerState, LabState, cost_to_cargo_types,
                     Species, SPECIES_BY_ID, compute_all_demands)
+from engine.ore_gen import generate_ore, clear_ore
 from engine.challenge import Challenge, is_challenge_solved
 from engine.generator import generate_challenge
 from engine.minter import mint_recipe, compute_footprint, compute_adjacent_cells
@@ -43,6 +44,8 @@ class Orchestrator:
         self.window = window
         self.ctx = ctx
         mino_board = MinoBoard(MINO_BOARD_SIZE,MINO_BOARD_SIZE)
+        self._ore_seed = 42
+        generate_ore(mino_board, seed=self._ore_seed)
         self.entity_board = EntityBoard(mino_board)
         self.board = mino_board  # alias for renderer/UI access
         self.selection = SelectionBoard(MINO_BOARD_SIZE,MINO_BOARD_SIZE)
@@ -1361,6 +1364,14 @@ class Orchestrator:
     def step_tick(self):
         """Manual tick advancement (Board Info button). Ticks the game board."""
         self._step_game_tick()
+
+    def _regenerate_ore(self):
+        """Replace all ore with a new random layout."""
+        seed = _random.randint(0, 2**32 - 1)
+        print(f"Ore seed: {seed}")
+        clear_ore(self._game_board)
+        generate_ore(self._game_board, seed=seed)
+        self._ore_seed = seed
 
     # ── Per-frame update ──────────────────────────────────────────
 

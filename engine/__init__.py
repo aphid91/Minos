@@ -19,3 +19,4 @@ from .test_challenges import ALL_TEST_CHALLENGES
 from .schedule import stats_for_tier
 from .generator import generate_challenge
 from .minter import mint_recipe, compute_footprint, compute_adjacent_cells
+from .ore_gen import generate_ore, OreGenConfig, clear_ore

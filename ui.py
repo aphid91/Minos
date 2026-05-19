@@ -228,6 +228,10 @@ class UIBase:
         # ── Debug: Place Ore (Step 7) ─────────────────────────
         imgui.separator()
         imgui.text("Place Ore (debug)")
+        if imgui.button("Randomize Ore"):
+            orch._regenerate_ore()
+        imgui.same_line()
+        imgui.text(f"seed: {orch._ore_seed}")
         current_ore = orch._ore_place_type
         for ct in CargoType:
             if ct == CargoType.ELECTRON:
