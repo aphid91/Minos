@@ -12,7 +12,7 @@ import random as _random
 from engine import (MinoBoard, Mino, Transform, SelectionBoard, Entity, EntityBoard,
                     PlayerState, BeltExtras, SplitterExtras, BridgeExtras,
                     SingleOutputExtras,
-                    EntityType, create_starting_recipes, tick,
+                    EntityType, ENTITY_TYPE_HUE, create_starting_recipes, tick,
                     AssemblerState, LabState, cost_to_cargo_types,
                     Species, SPECIES_BY_ID, compute_all_demands)
 from engine.ore_gen import generate_ore, clear_ore
@@ -42,17 +42,7 @@ def _overlay_text_color(hue: float) -> tuple[float, float, float]:
         return (1.0, 1.0, 1.0)  # white on blue/purple
     return (0.0, 0.0, 0.0)      # black on everything else
 
-# Hue for each entity type's overlay circle, derived from the tier-0 starting species.
-# Matches the species assignment order in create_starting_recipes().
-_ENTITY_TYPE_HUE: dict[int, float] = {
-    EntityType.BELT:      0.50,   # I-species cyan
-    EntityType.SPLITTER:  0.833,  # T-species purple
-    EntityType.BRIDGE:    0.083,  # L-species orange
-    EntityType.ASSEMBLER: 0.167,  # O-species yellow
-    EntityType.DRILL:     0.667,  # J-species blue
-    EntityType.LAB:       0.333,  # S-species green
-    EntityType.PYLON:     0.0,    # Z-species red
-}
+_ENTITY_TYPE_HUE = ENTITY_TYPE_HUE
 
 RESEARCH_BOARD_SIZE = 32
 MINO_BOARD_SIZE = 1024

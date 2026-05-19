@@ -5,7 +5,7 @@ from .selection_board import SelectionBoard
 from .entity import Entity, entity_id_provider, MAX_ENTITIES, AssemblerState, LabState
 from .entity_board import EntityBoard
 from .species import Species, ALL_SPECIES, SPECIES_BY_NAME, SPECIES_BY_ID
-from .entity_type import EntityType
+from .entity_type import EntityType, ENTITY_TYPE_HUE
 from .cargo import CargoType, CARGO_HUES
 from .recipe import (Recipe, MinoTemplate, BeltExtras, SplitterExtras,
                      BridgeExtras, SingleOutputExtras, create_starting_recipes,

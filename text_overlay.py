@@ -42,7 +42,7 @@ class TextOverlay:
         if text_growth:
             font_size = max(8.0, min(base_size * camera.zoom, 72.0))
         else:
-            font_size = base_size * camera.zoom
+            font_size = (base_size / 5.0) * camera.zoom
         scale = font_size / base_size
         font = imgui.get_font()
 

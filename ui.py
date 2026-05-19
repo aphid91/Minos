@@ -182,6 +182,13 @@ class UIBase:
                 "Text Labels", orch._show_overlay_text)
             _, orch._text_growth = imgui.checkbox(
                 "Text Growth", orch._text_growth)
+            changed, new_val = imgui.checkbox(
+                "Entity Type Colors", orch.entity_board.entity_type_colors)
+            if changed:
+                orch._game_entity_board.entity_type_colors = new_val
+                orch._research_entity_board.entity_type_colors = new_val
+                orch._game_entity_board.recolor_all()
+                orch._research_entity_board.recolor_all()
 
             if orch.board_mode == "game":
                 self._draw_game_panels(orch)

@@ -1,6 +1,7 @@
 from .board import MinoBoard
 from .cargo import CARGO_HUES
 from .entity import Entity
+from .entity_type import ENTITY_TYPE_HUE
 
 
 class EntityBoard:
@@ -15,6 +16,7 @@ class EntityBoard:
         self._entities: dict[int, Entity] = {}
         self._mino_to_entity: dict[int, int] = {}
         self.tick_count: int = 0
+        self.entity_type_colors: bool = True
 
     # ── Forwarding properties ─────────────────────────────────────
 
@@ -47,10 +49,17 @@ class EntityBoard:
         # Commit entity tracking
         entity_id = entity.id
         self._entities[entity_id] = entity
+        # Look up entity-type hue override (None for untyped entities)
+        etype_hue = None
+        if self.entity_type_colors and entity.entity_type is not None:
+            etype_hue = ENTITY_TYPE_HUE.get(entity.entity_type)
         for mino in entity.minos:
             self._mino_to_entity[mino._id] = entity_id
             # MINO_STRUCT — write entity_id into GPU mirror
             self.mino_board._mino_data[mino._id, 2] = float(entity_id)
+            # Override mino hue with entity-type color when available
+            if etype_hue is not None:
+                self.mino_board._mino_data[mino._id, 0] = etype_hue
         self.mino_board._mino_data_dirty = True
 
         # Sync cargo visuals if entity has cargo
@@ -87,6 +96,23 @@ class EntityBoard:
     def entity_for_mino(self, mino_id: int) -> int | None:
         """Return the entity_id that owns this mino, or None."""
         return self._mino_to_entity.get(mino_id)
+
+    def recolor_all(self) -> None:
+        """Rewrite hue for every mino based on entity_type_colors flag.
+
+        When entity_type_colors is True, all minos in typed entities get the
+        entity-type hue.  When False, each mino reverts to its species hue.
+        """
+        for entity in self._entities.values():
+            etype_hue = None
+            if self.entity_type_colors and entity.entity_type is not None:
+                etype_hue = ENTITY_TYPE_HUE.get(entity.entity_type)
+            for mino in entity.minos:
+                if etype_hue is not None:
+                    self.mino_board._mino_data[mino._id, 0] = etype_hue
+                else:
+                    self.mino_board._mino_data[mino._id, 0] = mino.hue
+        self.mino_board._mino_data_dirty = True
 
     def _sync_cargo_visual(self, entity: Entity) -> None:
         """Update mino_data cargo_hue for all minos in entity."""
