@@ -180,6 +180,8 @@ class UIBase:
                 "Shader Circles", orch._show_overlay_circles)
             _, orch._show_overlay_text = imgui.checkbox(
                 "Text Labels", orch._show_overlay_text)
+            _, orch._text_growth = imgui.checkbox(
+                "Text Growth", orch._text_growth)
 
             if orch.board_mode == "game":
                 self._draw_game_panels(orch)

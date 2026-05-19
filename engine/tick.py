@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from .entity_type import EntityType
 from .cargo import CARGO_HUES, CargoType
 from .recipe import BeltExtras, SplitterExtras, BridgeExtras, SingleOutputExtras
+from .schedule import GLOBAL_STAT_MODS
 
 if TYPE_CHECKING:
     from .entity_board import EntityBoard
@@ -391,7 +392,8 @@ def _compute_powered_cells(entity_board):
         if not footprint:
             continue
 
-        k = int(entity.productivity * PYLON_BASE_RADIUS)
+        _prod_mult = GLOBAL_STAT_MODS[entity.entity_type][1] if entity.entity_type is not None else 1.0
+        k = int(entity.productivity * _prod_mult * PYLON_BASE_RADIUS)
         powered |= expand_footprint(footprint, k, w, h)
 
     return frozenset(powered)
@@ -472,8 +474,9 @@ def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
     intents = []  # list[tuple[Entity, intent]]
 
     for entity in entities:
-        # Step 1: Increment update_counter by speed
-        entity.update_counter += entity.speed
+        # Step 1: Increment update_counter by speed (with global multiplier)
+        _speed_mult = GLOBAL_STAT_MODS[entity.entity_type][0] if entity.entity_type is not None else 1.0
+        entity.update_counter += entity.speed * _speed_mult
 
         # Step 2: If update_counter < 1.0, skip
         if entity.update_counter < 1.0:

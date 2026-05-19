@@ -42,6 +42,18 @@ def _overlay_text_color(hue: float) -> tuple[float, float, float]:
         return (1.0, 1.0, 1.0)  # white on blue/purple
     return (0.0, 0.0, 0.0)      # black on everything else
 
+# Hue for each entity type's overlay circle, derived from the tier-0 starting species.
+# Matches the species assignment order in create_starting_recipes().
+_ENTITY_TYPE_HUE: dict[int, float] = {
+    EntityType.BELT:      0.50,   # I-species cyan
+    EntityType.SPLITTER:  0.833,  # T-species purple
+    EntityType.BRIDGE:    0.083,  # L-species orange
+    EntityType.ASSEMBLER: 0.167,  # O-species yellow
+    EntityType.DRILL:     0.667,  # J-species blue
+    EntityType.LAB:       0.333,  # S-species green
+    EntityType.PYLON:     0.0,    # Z-species red
+}
+
 RESEARCH_BOARD_SIZE = 32
 MINO_BOARD_SIZE = 1024
 CLICK_DRAG_THRESHOLD_PX = 4
@@ -120,6 +132,7 @@ class Orchestrator:
         # Info overlay state
         self._show_overlay_circles: bool = True
         self._show_overlay_text: bool = True
+        self._text_growth: bool = True
         self._current_overlay_labels: list = []
         self.text_overlay = TextOverlay()
         self.research_circle_radius: float = 0.375   # ~3/4 cell diameter / 2
@@ -1359,7 +1372,7 @@ class Orchestrator:
             if recipe is None or not recipe.minos:
                 continue
             cx, cy = entity.centroid()
-            hue = recipe.minos[0].species.hue if recipe.minos[0].species else 0.0
+            hue = _ENTITY_TYPE_HUE.get(recipe.entity_type, 0.0)
             circles.append((cx, cy, hue, radius))
             tr, tg, tb = _overlay_text_color(hue)
             labels.append((cx, cy, str(recipe.tier), tr, tg, tb))

@@ -8,7 +8,7 @@ import numpy as np
 from .gl_utils import read_shader, tryset
 
 PAN_SPEED = 2.    # base pan speed in UV units per second
-ZOOM_SPEED = 1    # zoom multiplier per second
+ZOOM_SPEED = 5    # zoom multiplier per second
 
 _SHADER_DIR = os.path.join(os.path.dirname(__file__), 'shaders')
 
@@ -106,6 +106,8 @@ class Camera:
 
         zoom_factor > 1.0 zooms in, < 1.0 zooms out.
         """
+        zoom_factor = (zoom_factor-1)*ZOOM_SPEED+1 #zoom speed affects zoom factor.
+
         tw, th = float(self.target_dimensions[0]), float(self.target_dimensions[1])
         cw, ch = float(canvas_size[0]), float(canvas_size[1])
 

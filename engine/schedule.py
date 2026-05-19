@@ -19,3 +19,16 @@ def stats_for_tier(entity_type: EntityType, tier: int) -> tuple[float, float]:
     speed = min(1.0, .015625* (1.5**tier))
     productivity = .25 + 0.5 * tier
     return (speed, productivity)
+
+
+# Global multipliers: (speed_mult, prod_mult), indexed by EntityType int value.
+# BELT=0, SPLITTER=1, BRIDGE=2, ASSEMBLER=3, DRILL=4, LAB=5, PYLON=6
+GLOBAL_STAT_MODS: list[tuple[float, float]] = [
+    (10.0, 1.0),   # BELT      — 10x speed
+    (10.0, 1.0),   # SPLITTER  — 10x speed
+    (10.0, 1.0),   # BRIDGE    — 10x speed
+    (1.0,  1.0),   # ASSEMBLER
+    (1.0,  1.0),   # DRILL
+    (1.0,  1.0),   # LAB
+    (0.25, 1.0),   # PYLON     — 1/4 speed
+]

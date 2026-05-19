@@ -13,7 +13,8 @@ class TextOverlay:
     def __init__(self):
         self.enabled: bool = True
 
-    def render(self, labels, camera, canvas_size, viewport_image_min):
+    def render(self, labels, camera, canvas_size, viewport_image_min,
+               viewport_size, text_growth=True):
         """Draw text labels on the imgui foreground drawlist.
 
         Args:
@@ -25,16 +26,23 @@ class TextOverlay:
             canvas_size: (grid_width, grid_height) in cells.
             viewport_image_min: (px, py) top-left corner of viewport image
                 in imgui screen space.
+            viewport_size: (width, height) of the viewport in pixels.
+            text_growth: if True, clamp font to [8, 72]px (current behavior).
+                If False, scale linearly with zoom (tracks circles exactly).
         """
         if not self.enabled or not labels:
             return
 
         draw_list = imgui.get_foreground_draw_list()
         vp_x, vp_y = viewport_image_min
+        vp_w, vp_h = viewport_size
 
-        # Scale font with zoom, clamp to [8, 72]
+        # Scale font with zoom
         base_size = imgui.get_font_size()
-        font_size = max(8.0, min(base_size * camera.zoom, 72.0))
+        if text_growth:
+            font_size = max(8.0, min(base_size * camera.zoom, 72.0))
+        else:
+            font_size = base_size * camera.zoom
         scale = font_size / base_size
         font = imgui.get_font()
 
@@ -42,6 +50,10 @@ class TextOverlay:
             sx, sy = camera.grid_to_screen(cell_x, cell_y, canvas_size)
             abs_x = vp_x + sx
             abs_y = vp_y + sy
+
+            # Skip labels whose center falls outside the viewport
+            if abs_x < vp_x or abs_x > vp_x + vp_w or abs_y < vp_y or abs_y > vp_y + vp_h:
+                continue
 
             color = imgui.color_convert_float4_to_u32(
                 imgui.ImVec4(r, g, b, 1.0))

@@ -70,6 +70,8 @@ class ViewportWindow:
                     self.renderer.camera,
                     (float(orch.board.width), float(orch.board.height)),
                     self.image_min,
+                    self.viewport_size,
+                    text_growth=orch._text_growth,
                 )
         else:
             self.viewport_hovered = False
