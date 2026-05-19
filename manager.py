@@ -1,4 +1,5 @@
 import math
+import os
 import glfw
 from ui import UIBase
 from viewport import ViewportWindow
@@ -33,6 +34,13 @@ def _polygon_offsets(n: int, spacing: float) -> list[tuple[float, float]]:
         angle = 2.0 * math.pi * i / n - math.pi / 2  # start from top
         offsets.append((spacing * math.cos(angle), spacing * math.sin(angle)))
     return offsets
+
+def _overlay_text_color(hue: float) -> tuple[float, float, float]:
+    """Black text for light circles (red, orange, yellow, green, cyan),
+    white text for dark circles (blue, purple)."""
+    if 0.55 < hue < 0.90:
+        return (1.0, 1.0, 1.0)  # white on blue/purple
+    return (0.0, 0.0, 0.0)      # black on everything else
 
 RESEARCH_BOARD_SIZE = 32
 MINO_BOARD_SIZE = 1024
@@ -248,6 +256,15 @@ class Orchestrator:
 
     def on_key(self, key: int, action: int, mods: int):
         if action != glfw.PRESS:
+            return
+
+        # Ctrl+S: save game
+        if key == glfw.KEY_S and (mods & glfw.MOD_CONTROL):
+            self.save()
+            return
+        # Ctrl+L: load quicksave
+        if key == glfw.KEY_L and (mods & glfw.MOD_CONTROL):
+            self.load()
             return
 
         # E key: toggle recipe-selection window (game mode only)
@@ -1322,7 +1339,8 @@ class Orchestrator:
                     continue
                 dx, dy = offsets[i]
                 circles.append((cx + dx, cy + dy, sp.hue, radius))
-                labels.append((cx + dx, cy + dy, str(count), 1.0, 1.0, 1.0))
+                tr, tg, tb = _overlay_text_color(sp.hue)
+                labels.append((cx + dx, cy + dy, str(count), tr, tg, tb))
 
         return circles[:64], labels[:64]
 
@@ -1343,9 +1361,27 @@ class Orchestrator:
             cx, cy = entity.centroid()
             hue = recipe.minos[0].species.hue if recipe.minos[0].species else 0.0
             circles.append((cx, cy, hue, radius))
-            labels.append((cx, cy, str(recipe.tier), 1.0, 1.0, 1.0))
+            tr, tg, tb = _overlay_text_color(hue)
+            labels.append((cx, cy, str(recipe.tier), tr, tg, tb))
 
         return circles[:64], labels[:64]
+
+    # ── Save / Load ──────────────────────────────────────────────
+
+    def save(self, filename: str = "quicksave") -> str:
+        """Save the current game state to a JSON file."""
+        from savegames import save_game
+        return save_game(self, filename)
+
+    def load(self, filepath: str | None = None) -> None:
+        """Load a saved game state. Defaults to quicksave."""
+        from savegames import load_game, SAVE_DIR
+        if filepath is None:
+            filepath = os.path.join(SAVE_DIR, "quicksave.json")
+        if not os.path.exists(filepath):
+            print(f"No save file found at {filepath}")
+            return
+        load_game(self, filepath)
 
     # ── Tick control ─────────────────────────────────────────────
 

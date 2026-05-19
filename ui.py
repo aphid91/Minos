@@ -146,6 +146,14 @@ class UIBase:
             orch = self.orchestrator
             board = orch.board
 
+            # ── Save / Load ───────────────────────────────────────
+            if imgui.button("Save (Ctrl+S)"):
+                orch.save()
+            imgui.same_line()
+            if imgui.button("Load (Ctrl+L)"):
+                orch.load()
+            imgui.separator()
+
             # ── Mode switch buttons ──────────────────────────────
             if orch.board_mode == "game":
                 if imgui.button("Switch to Research"):
