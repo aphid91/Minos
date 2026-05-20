@@ -187,7 +187,7 @@ def _compute_belt_intent(entity, entity_board):
     if source.cargo is not None:
         if is_cargo_blocked(entity, source.cargo):
             return None
-        if is_transport_half_speed(entity, source.cargo) and entity.activation_count % 2 == 0:
+        if is_transport_half_speed(entity, source.cargo) and entity.local_tick_count % 2 == 0:
             return None
 
     return PullCargoIntent(puller_id=entity.id, source_id=source.id)
@@ -219,7 +219,7 @@ def _compute_splitter_intent(entity, entity_board):
     if source.cargo is not None:
         if is_cargo_blocked(entity, source.cargo):
             return None
-        if is_transport_half_speed(entity, source.cargo) and entity.activation_count % 2 == 0:
+        if is_transport_half_speed(entity, source.cargo) and entity.local_tick_count % 2 == 0:
             return None
 
     return PullCargoIntent(puller_id=entity.id, source_id=source.id)
@@ -250,7 +250,7 @@ def _compute_bridge_intent(entity, entity_board):
     if source.cargo is not None:
         if is_cargo_blocked(entity, source.cargo):
             return None
-        if is_transport_half_speed(entity, source.cargo) and entity.activation_count % 2 == 0:
+        if is_transport_half_speed(entity, source.cargo) and entity.local_tick_count % 2 == 0:
             return None
 
     return PullCargoIntent(puller_id=entity.id, source_id=source.id)
@@ -288,7 +288,7 @@ def _compute_drill_intent(entity, entity_board):
     # Drill color restrictions
     if is_drill_blocked(entity, chosen):
         return None
-    if is_drill_half_speed(entity, chosen) and entity.activation_count % 2 == 0:
+    if is_drill_half_speed(entity, chosen) and entity.local_tick_count % 2 == 0:
         return None
 
     return SelfProduceIntent(entity_id=entity.id, cargo_type=chosen)
@@ -576,6 +576,7 @@ def tick(entity_board: EntityBoard, recipes=None) -> tuple[int, list[int], list[
 
         # Entity has fired
         fired.append(entity)
+        entity.local_tick_count += 1
 
         # Step 4: If defunct, skip intent computation
         if entity.defunct:

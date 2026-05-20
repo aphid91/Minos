@@ -51,7 +51,7 @@ class Entity:
     __slots__ = ('_id', 'minos', 'recipe_id',
                  'entity_type', 'speed', 'productivity',
                  'update_counter', 'activation_count', 'defunct',
-                 'cargo', 'extras', 'state', 'tier')
+                 'cargo', 'extras', 'state', 'tier', 'local_tick_count')
 
     def __init__(self, minos: list[Mino], recipe_id: int | None = None,
                  entity_type=None, speed: float = 0.0,
@@ -74,6 +74,9 @@ class Entity:
         self.state = state                      # AssemblerState | LabState | None
         # Tier (from recipe at placement time)
         self.tier: int = tier
+        # Monotonic fired-tick counter (increments every tick the entity fires,
+        # regardless of whether an action was taken). Used for half-speed gating.
+        self.local_tick_count: int = 0
 
     @property
     def id(self) -> int:

@@ -57,6 +57,18 @@ class RecipeWindow:
                     imgui.text(f"  Speed: {recipe.speed:.2f}  "
                                f"Productivity: {recipe.productivity:.1f}")
                     imgui.text(f"  Minos: {len(recipe.minos)}")
+                    # Cost breakdown
+                    ore_parts = []
+                    for k, v in recipe.cost.items():
+                        if k != "electron":
+                            ore_parts.append(f"{k}x{v}")
+                    electrons = recipe.cost.get("electron", 0)
+                    cost_str = ", ".join(ore_parts)
+                    if electrons:
+                        cost_str += f", e-x{electrons}"
+                    if recipe.time_cost:
+                        cost_str += f", time:{recipe.time_cost}"
+                    imgui.text(f"  Cost: {cost_str}")
                     # Research progress (Step 10)
                     rs = self.player_state.research.get(recipe.id)
                     if rs:

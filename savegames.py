@@ -147,6 +147,7 @@ def _ser_entity(entity: Entity) -> dict:
         "state": _ser_entity_state(entity.state),
         "minos": [_ser_mino(m) for m in entity.minos],
         "tier": entity.tier,
+        "local_tick_count": entity.local_tick_count,
     }
 
 
@@ -285,6 +286,7 @@ def _de_entity(d: dict) -> Entity:
     entity._id = d["id"]  # override auto-assigned ID
     entity.update_counter = d["update_counter"]
     entity.activation_count = d["activation_count"]
+    entity.local_tick_count = d.get("local_tick_count", 0)
     return entity
 
 

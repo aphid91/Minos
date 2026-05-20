@@ -13,7 +13,7 @@ from .challenge import Challenge
 from .entity_type import EntityType
 from .recipe import (Recipe, MinoTemplate, BeltExtras, SplitterExtras,
                      BridgeExtras, SingleOutputExtras, _mint_recipe_id)
-from .schedule import stats_for_tier
+from .schedule import stats_for_tier, tier_cost_mult
 from .transform import Transform
 
 
@@ -111,11 +111,11 @@ def mint_recipe(
         cell_count = len(mino.world_cells())
         species_cell_counts[name] = species_cell_counts.get(name, 0) + cell_count
 
-    # Apply tier cost multiplier: 1.5^tier for minted (non-starter) recipes.
-    tier_mult = 1.5 ** new_tier
-    cost: dict[str, int] = {k: max(1, int(v * tier_mult + 0.5)) for k, v in species_cell_counts.items()}
-    cost["electron"] = max(1, int(len(placed_minos) * tier_mult + 0.5))
-    time_cost = max(1, int(len(compute_adjacent_cells(footprint, board.width, board.height)) * tier_mult + 0.5))
+    # Apply tier cost multiplier from schedule.
+    t_mult = tier_cost_mult(new_tier)
+    cost: dict[str, int] = {k: max(1, int(v * t_mult + 0.5)) for k, v in species_cell_counts.items()}
+    cost["electron"] = max(1, int(len(placed_minos) * t_mult + 0.5))
+    time_cost = max(1, int(len(compute_adjacent_cells(footprint, board.width, board.height)) * t_mult + 0.5))
 
     # Adjust extras offsets to be relative to minos[0]'s local frame.
     # The tick driver applies offsets via _world_offset(offset, orientation,
