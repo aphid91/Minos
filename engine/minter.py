@@ -99,6 +99,10 @@ def mint_recipe(
         )
         mino_templates.append(mt)
 
+    # Compute tier and stats from schedule
+    new_tier = parent_recipe.tier + 1
+    speed, productivity = stats_for_tier(parent_recipe.entity_type, new_tier)
+
     # Compute cost using helper functions (swappable cost rules)
     footprint = compute_footprint(board)
     species_cell_counts: dict[str, int] = {}
@@ -107,13 +111,11 @@ def mint_recipe(
         cell_count = len(mino.world_cells())
         species_cell_counts[name] = species_cell_counts.get(name, 0) + cell_count
 
-    cost: dict[str, int] = dict(species_cell_counts)
-    cost["electron"] = len(placed_minos)
-    time_cost = len(compute_adjacent_cells(footprint, board.width, board.height))
-
-    # Compute stats from schedule
-    new_tier = parent_recipe.tier + 1
-    speed, productivity = stats_for_tier(parent_recipe.entity_type, new_tier)
+    # Apply tier cost multiplier: 1.5^tier for minted (non-starter) recipes.
+    tier_mult = 1.5 ** new_tier
+    cost: dict[str, int] = {k: max(1, int(v * tier_mult + 0.5)) for k, v in species_cell_counts.items()}
+    cost["electron"] = max(1, int(len(placed_minos) * tier_mult + 0.5))
+    time_cost = max(1, int(len(compute_adjacent_cells(footprint, board.width, board.height)) * tier_mult + 0.5))
 
     # Adjust extras offsets to be relative to minos[0]'s local frame.
     # The tick driver applies offsets via _world_offset(offset, orientation,

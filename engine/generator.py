@@ -72,7 +72,12 @@ def _generate_initial_challenge(recipe: Recipe,
 
     white_line_cells = None
     if recipe.entity_type == EntityType.BRIDGE:
-        white_line_cells = ((_BOARD_CENTER_X, _BOARD_CENTER_Y),)
+        # Span for the tier-1 bridge this challenge will mint: 2*1+1 = 3
+        init_length = 3
+        start_y = _BOARD_CENTER_Y - init_length // 2
+        white_line_cells = tuple(
+            (_BOARD_CENTER_X, start_y + i) for i in range(init_length)
+        )
 
     return make_challenge(
         constraints=constraints,
@@ -119,9 +124,8 @@ def _heighten_challenge(recipe: Recipe,
     # 3. Bridge: extend white line
     white_line_cells = None
     if recipe.entity_type == EntityType.BRIDGE:
-        # White-line grows by 1 each tier.  Tier N recipe was minted from
-        # a challenge with N white-line cells, so the new challenge gets N+1.
-        new_length = recipe.tier + 1
+        # Bridge span = 2*tier+1 for the tier being minted (recipe.tier+1).
+        new_length = 2 * (recipe.tier + 1) + 1
         # Build vertical line centered at board center
         start_y = _BOARD_CENTER_Y - new_length // 2
         white_line_cells = tuple(

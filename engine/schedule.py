@@ -16,7 +16,7 @@ from .entity_type import EntityType
 def stats_for_tier(entity_type: EntityType, tier: int) -> tuple[float, float]:
     """Return (speed, productivity) for a recipe at the given tier.
     """
-    speed = min(1.0, .015625* (1.5**tier))
+    speed = min(1.0, .015625* (1.25**tier))
     productivity = .25 + 0.5 * tier
     return (speed, productivity)
 
