@@ -94,18 +94,7 @@ def _heighten_challenge(recipe: Recipe,
         src: dict(demands)
         for src, demands in recipe.source_constraints.items()
     }
-
-    # 1. Pick a random constraint edge and increment its count
-    all_edges: list[tuple[int, int]] = []
-    for src, demands in constraints.items():
-        for tgt in demands:
-            all_edges.append((src, tgt))
-
-    if all_edges:
-        src, tgt = rng.choice(all_edges)
-        constraints[src][tgt] += 1
-
-    # 2. 25% chance: add a new species not yet in constraints
+    # 1. 25% chance: add a new species not yet in constraints
     existing_species: set[int] = set()
     for src, demands in constraints.items():
         existing_species.add(src)
@@ -113,13 +102,24 @@ def _heighten_challenge(recipe: Recipe,
             existing_species.add(tgt_id)
 
     available = [s for s in ALL_SPECIES if s.id not in existing_species]
-    if available and rng.random() < 0.25:
+    if len(existing_species)< 4 and available and rng.random() < 0.25:
         new_sp = rng.choice(available)
         # Pick 2 random existing species A requires new and new requires B
         existing_sp_id = rng.choice(list(existing_species))
         other_sp_id = rng.choice(list(existing_species))
         constraints.setdefault(new_sp.id, {})[existing_sp_id] = 1
         constraints.setdefault(other_sp_id, {})[new_sp.id] = 1
+    else:
+        # 2. Else, Pick a random constraint edge and increment its count
+        all_edges: list[tuple[int, int]] = []
+        for src, demands in constraints.items():
+            for tgt in demands:
+                all_edges.append((src, tgt))
+
+        if all_edges:
+            src, tgt = rng.choice(all_edges)
+            constraints[src][tgt] += 1
+
 
     # 3. Bridge: extend white line
     white_line_cells = None

@@ -14,6 +14,10 @@ from .entity_type import EntityType
 from .cargo import CARGO_HUES, CargoType
 from .recipe import BeltExtras, SplitterExtras, BridgeExtras, SingleOutputExtras
 from .schedule import GLOBAL_STAT_MODS
+from .machine_restrictions import (
+    is_recipe_legal, is_drill_blocked, is_drill_half_speed,
+    is_cargo_blocked, is_transport_half_speed,
+)
 
 if TYPE_CHECKING:
     from .entity_board import EntityBoard
@@ -65,6 +69,15 @@ def _world_offset(offset, orientation, world_x, world_y):
     """Rotate a local offset by orientation and translate to world coords."""
     rx, ry = _ROT_OFFSETS[orientation](offset[0], offset[1])
     return (world_x + rx, world_y + ry)
+
+
+# ── Transport entity types (belt/splitter/bridge) ─────────────────
+
+_TRANSPORT_TYPES = frozenset({
+    EntityType.BELT,
+    EntityType.SPLITTER,
+    EntityType.BRIDGE,
+})
 
 
 # ── Pull-source discovery ─────────────────────────────────────────
@@ -170,6 +183,13 @@ def _compute_belt_intent(entity, entity_board):
         sources.sort(key=lambda e: e.id)
         source = sources[entity.activation_count % len(sources)]
 
+    # Transport color restrictions
+    if source.cargo is not None:
+        if is_cargo_blocked(entity, source.cargo):
+            return None
+        if is_transport_half_speed(entity, source.cargo) and entity.activation_count % 2 == 0:
+            return None
+
     return PullCargoIntent(puller_id=entity.id, source_id=source.id)
 
 
@@ -195,6 +215,13 @@ def _compute_splitter_intent(entity, entity_board):
         sources.sort(key=lambda e: e.id)
         source = sources[entity.activation_count % len(sources)]
 
+    # Transport color restrictions
+    if source.cargo is not None:
+        if is_cargo_blocked(entity, source.cargo):
+            return None
+        if is_transport_half_speed(entity, source.cargo) and entity.activation_count % 2 == 0:
+            return None
+
     return PullCargoIntent(puller_id=entity.id, source_id=source.id)
 
 
@@ -218,6 +245,13 @@ def _compute_bridge_intent(entity, entity_board):
     else:
         sources.sort(key=lambda e: e.id)
         source = sources[entity.activation_count % len(sources)]
+
+    # Transport color restrictions
+    if source.cargo is not None:
+        if is_cargo_blocked(entity, source.cargo):
+            return None
+        if is_transport_half_speed(entity, source.cargo) and entity.activation_count % 2 == 0:
+            return None
 
     return PullCargoIntent(puller_id=entity.id, source_id=source.id)
 
@@ -250,6 +284,13 @@ def _compute_drill_intent(entity, entity_board):
     # Pick ore type deterministically
     sorted_ores = sorted(ore_types)
     chosen = sorted_ores[entity.activation_count % len(sorted_ores)]
+
+    # Drill color restrictions
+    if is_drill_blocked(entity, chosen):
+        return None
+    if is_drill_half_speed(entity, chosen) and entity.activation_count % 2 == 0:
+        return None
+
     return SelfProduceIntent(entity_id=entity.id, cargo_type=chosen)
 
 
@@ -459,17 +500,22 @@ def _resolve_conflicts(intents, entity_board):
 # ── Assembler completion helper ───────────────────────────────────
 
 def _assembler_complete(entity, entity_board, produced_recipe_ids,
-                        research_recipe_ids):
+                        research_recipe_ids, recipes=None):
     """Handle assembler craft completion: activate a ready lab or produce to inventory."""
     recipe_id = entity.state.target_recipe_id
     entity.activation_count += 1
 
+    # Look up the recipe for lab legality checks
+    recipe = recipes.get(recipe_id) if recipes else None
+
     # Check for adjacent ready labs (work_remaining == 0)
+    # Labs must also be able to legally research this recipe
     adj_labs = sorted(
         [adj for adj in _adjacent_entities(entity, entity_board)
          if (adj.entity_type == EntityType.LAB
              and adj.state is not None
-             and adj.state.work_remaining == 0)],
+             and adj.state.work_remaining == 0
+             and (recipe is None or is_recipe_legal(adj, recipe)))],
         key=lambda e: e.id,
     )
     if adj_labs:
@@ -489,8 +535,14 @@ def _assembler_complete(entity, entity_board, produced_recipe_ids,
 
 # ── Tick driver ───────────────────────────────────────────────────
 
-def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
+def tick(entity_board: EntityBoard, recipes=None) -> tuple[int, list[int], list[int]]:
     """Execute one tick: two-phase update over all entities.
+
+    Args:
+        entity_board: The entity board to tick.
+        recipes: Optional dict[int, Recipe] for lab legality checks.
+                 When provided, labs are filtered by is_recipe_legal
+                 before activation by adjacent assemblers.
 
     Returns (fired_count, produced_recipe_ids, research_recipe_ids) where:
     - fired_count is the number of entities whose update_counter reached 1.0
@@ -560,7 +612,7 @@ def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
             if state.work_remaining <= 0:
                 # Work complete — fire completion event
                 _assembler_complete(entity, entity_board, produced_recipe_ids,
-                                    research_recipe_ids)
+                                    research_recipe_ids, recipes=recipes)
 
         # B. If not working and all ingredients gathered, start working
         if (state.work_remaining <= 0
@@ -573,7 +625,7 @@ def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
             # If work_duration is 0 (instant), complete immediately
             if state.work_remaining <= 0:
                 _assembler_complete(entity, entity_board, produced_recipe_ids,
-                                    research_recipe_ids)
+                                    research_recipe_ids, recipes=recipes)
 
     # Increment global tick counter
     entity_board.tick_count += 1
@@ -640,6 +692,11 @@ def _apply_intent(intent, entity, entity_board, research_recipe_ids=None):
         puller = entity_board._entities.get(intent.puller_id)
         source = entity_board._entities.get(intent.source_id)
         if puller is None or source is None:
+            return
+        # Block illegal cargo for high-tier transports (safety net)
+        if (puller.entity_type in _TRANSPORT_TYPES
+                and source.cargo is not None
+                and is_cargo_blocked(puller, source.cargo)):
             return
         # Guard: puller must still be empty, source must still have cargo
         if puller.cargo is None and source.cargo is not None:

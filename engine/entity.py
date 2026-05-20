@@ -51,12 +51,12 @@ class Entity:
     __slots__ = ('_id', 'minos', 'recipe_id',
                  'entity_type', 'speed', 'productivity',
                  'update_counter', 'activation_count', 'defunct',
-                 'cargo', 'extras', 'state')
+                 'cargo', 'extras', 'state', 'tier')
 
     def __init__(self, minos: list[Mino], recipe_id: int | None = None,
                  entity_type=None, speed: float = 0.0,
                  productivity: float = 1.0, defunct: bool = False,
-                 cargo=None, extras=None, state=None):
+                 cargo=None, extras=None, state=None, tier: int = 0):
         self._id: int = entity_id_provider.next_id()
         self.minos: list[Mino] = minos
         self.recipe_id: int | None = recipe_id
@@ -72,6 +72,8 @@ class Entity:
         self.extras = extras                    # BeltExtras | None (type-specific)
         # Mutable runtime state (Step 9+)
         self.state = state                      # AssemblerState | LabState | None
+        # Tier (from recipe at placement time)
+        self.tier: int = tier
 
     @property
     def id(self) -> int:

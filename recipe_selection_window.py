@@ -11,6 +11,7 @@ from engine.player_state import PlayerState
 from engine.entity_type import EntityType
 from engine.recipe import Recipe
 from engine.cargo import CargoType
+from engine.machine_restrictions import is_recipe_legal
 from tier_colors import tier_color
 
 
@@ -345,6 +346,9 @@ class RecipeSelectionWindow:
                 recipes = self.player_state.recipes_of_type(etype)
                 if self._hide_below >= 0:
                     recipes = [r for r in recipes if r.tier > self._hide_below]
+                if self.mode == "assembler" and self._assembler_entity is not None:
+                    recipes = [r for r in recipes
+                               if is_recipe_legal(self._assembler_entity, r)]
                 if recipes:
                     imgui.text_disabled(f"-- {etype.name.capitalize()} --")
                     for recipe in sorted(recipes, key=lambda r: r.tier):
@@ -356,6 +360,9 @@ class RecipeSelectionWindow:
                 recipes = self.player_state.recipes_of_type(etype)
                 if self._hide_below >= 0:
                     recipes = [r for r in recipes if r.tier > self._hide_below]
+                if self.mode == "assembler" and self._assembler_entity is not None:
+                    recipes = [r for r in recipes
+                               if is_recipe_legal(self._assembler_entity, r)]
                 if recipes:
                     imgui.text_disabled(f"-- {etype.name.capitalize()} --")
                     for recipe in sorted(recipes, key=lambda r: r.tier):

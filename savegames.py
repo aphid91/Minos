@@ -146,6 +146,7 @@ def _ser_entity(entity: Entity) -> dict:
         "extras": _ser_extras(entity.extras),
         "state": _ser_entity_state(entity.state),
         "minos": [_ser_mino(m) for m in entity.minos],
+        "tier": entity.tier,
     }
 
 
@@ -279,6 +280,7 @@ def _de_entity(d: dict) -> Entity:
         cargo=(CargoType(d["cargo"]) if d["cargo"] is not None else None),
         extras=_de_extras(d.get("extras")),
         state=_de_entity_state(d.get("state")),
+        tier=d.get("tier", 0),
     )
     entity._id = d["id"]  # override auto-assigned ID
     entity.update_counter = d["update_counter"]

@@ -734,7 +734,8 @@ class Orchestrator:
                       speed=recipe.speed,
                       productivity=recipe.productivity,
                       extras=recipe.extras,
-                      state=state)
+                      state=state,
+                      tier=recipe.tier)
 
     def enter_place_mode(self, recipe_id: int):
         """Enter placement mode for the given recipe. Called by InventoryWindow."""
@@ -974,11 +975,15 @@ class Orchestrator:
         Works on any Entity reference (selected or on board).
         Creates/replaces the entity's AssemblerState with converted costs.
         Applies GLOBAL_COST_MODS based on the recipe's entity type.
+        Rejects recipes that the assembler cannot legally craft.
         """
         if entity.entity_type != EntityType.ASSEMBLER:
             return
         recipe = self.player_state.recipes.get(target_recipe_id)
         if recipe is None:
+            return
+        from engine.machine_restrictions import is_recipe_legal
+        if not is_recipe_legal(entity, recipe):
             return
         from engine.schedule import GLOBAL_COST_MODS
         ore_mult, electron_mult, time_mult = GLOBAL_COST_MODS[int(recipe.entity_type)]
@@ -1404,7 +1409,8 @@ class Orchestrator:
         Always ticks the game entity board, regardless of which board
         mode is active (game board continues running during research).
         """
-        _fired, produced, researched = tick(self._game_entity_board)
+        _fired, produced, researched = tick(self._game_entity_board,
+                                              recipes=self.player_state.recipes)
         for recipe_id in produced:
             self.player_state.add_to_inventory(recipe_id)
         for recipe_id in researched:
