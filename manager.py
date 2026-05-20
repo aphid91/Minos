@@ -74,6 +74,7 @@ class Orchestrator:
         self._move_refunded: bool = False     # True when inventory was refunded on move entry
         self.down_on_selected: bool = False   # True when left-mouse-down hit a selected mino
         self.paused = False
+        self.ticks_per_frame: int = 1
 
         # Placement mode state
         self._place_recipe_id: int | None = None
@@ -1490,7 +1491,8 @@ class Orchestrator:
     def frame(self, dt):
         # Game board always ticks when unpaused, even during research
         if not self.paused:
-            self._step_game_tick()
+            for _ in range(self.ticks_per_frame):
+                self._step_game_tick()
 
         # Camera input handling
         viewport_focused = self.viewport.viewport_focused

@@ -260,6 +260,12 @@ class UIBase:
             if imgui.button("Cancel Ore##cancel_ore"):
                 orch._ore_place_type = None
 
+        # ── Tick speed slider ─────────────────────────────────
+        imgui.separator()
+        changed, val = imgui.slider_int("Ticks/Frame", orch.ticks_per_frame, 1, 20)
+        if changed:
+            orch.ticks_per_frame = val
+
         # ── Assembler configuration (Step 9) ──────────────────
         selected = orch._selected_entities
         assemblers = [e for e in selected.values()
