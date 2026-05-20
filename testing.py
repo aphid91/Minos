@@ -1583,14 +1583,14 @@ def test_drill_outside_radius_no_produce():
 # ── Lab + research tests (Step 10) ─────────────────────────────────
 
 def test_lab_state():
-    """LabState defaults to idle with no target recipe."""
+    """LabState defaults to ready (work_remaining=0) with no target recipe."""
     state = LabState()
     assert state.target_recipe_id is None
-    assert state.idle is True
+    assert state.work_remaining == 0
     state.target_recipe_id = 42
-    state.idle = False
+    state.work_remaining = 5
     assert state.target_recipe_id == 42
-    assert not state.idle
+    assert state.work_remaining == 5
     print("  PASS: test_lab_state")
 
 
@@ -1659,15 +1659,12 @@ def test_assembler_activates_lab():
     assert eb.add(source)
 
     # Tick 1: assembler consumes RED from source -> cost all zero -> completion
-    # Adjacent idle lab -> lab activated with assembler's recipe
+    # Adjacent ready lab -> lab activated with assembler's recipe.
+    # work_duration=0 (default): instant completion -> research emitted directly.
     _fired, produced, researched = tick(eb)
     assert len(produced) == 0, "Output should go to lab, not inventory"
-    assert not lab.state.idle, "Lab should be activated"
     assert lab.state.target_recipe_id == 99, "Lab should receive assembler's recipe"
-
-    # Tick 2: lab fires, emits ProduceResearchIntent, goes back to idle
-    _fired, produced, researched = tick(eb)
-    assert lab.state.idle, "Lab should return to idle after producing research"
+    # Zero time cost: research emitted immediately in same tick
     assert len(researched) == 1
     assert researched[0] == 99
 
@@ -1718,7 +1715,7 @@ def test_lab_no_recipe_does_nothing():
 
     m_l = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
     lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
-                 state=LabState(target_recipe_id=None, idle=False))
+                 state=LabState(target_recipe_id=None, work_remaining=3))
     assert eb.add(lab)
 
     _fired, produced, researched = tick(eb)
@@ -1737,12 +1734,12 @@ def test_lab_idle_does_nothing():
 
     m_l = Mino(np.array([[0, 0]]), Transform(5, 5, 0))
     lab = Entity([m_l], entity_type=EntityType.LAB, speed=1.0,
-                 state=LabState(target_recipe_id=42, idle=True))
+                 state=LabState(target_recipe_id=42, work_remaining=0))
     assert eb.add(lab)
 
     _fired, produced, researched = tick(eb)
     assert len(researched) == 0
-    assert lab.state.idle, "Lab should remain idle"
+    assert lab.state.work_remaining == 0, "Lab should remain ready"
 
     print("  PASS: test_lab_idle_does_nothing")
 
@@ -1780,10 +1777,12 @@ def test_lab_accepts_any_assembler_recipe():
     assert eb.add(source)
 
     _fired, produced, researched = tick(eb)
-    # Idle lab should be activated and receive the assembler's recipe
+    # Ready lab should be activated and receive the assembler's recipe.
+    # work_duration=0 (default): instant completion -> research emitted directly.
     assert len(produced) == 0, "Output should go to lab, not inventory"
-    assert not lab.state.idle, "Lab should be activated"
     assert lab.state.target_recipe_id == 99, "Lab should receive recipe from assembler"
+    assert len(researched) == 1
+    assert researched[0] == 99
 
     print("  PASS: test_lab_accepts_any_assembler_recipe")
 

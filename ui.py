@@ -168,11 +168,6 @@ class UIBase:
             imgui.text(f"Board: {board.width} x {board.height}")
             imgui.text(f"Minos placed: {len(board._minos)}")
             imgui.separator()
-            for mino_id, mino in board._minos.items():
-                neighbs = board.get_neighbs(mino_id)
-                imgui.text(f"  Mino {mino_id}: {len(mino.shape)} cells, "
-                           f"{len(neighbs)} neighbors")
-
             # ── Overlay toggles ──────────────────────────────────
             imgui.separator()
             imgui.text("Overlay")
@@ -279,6 +274,8 @@ class UIBase:
                     asm.state.target_recipe_id)
                 if target:
                     imgui.text(f"Producing: {target.name}")
+                    if asm.state.work_remaining > 0:
+                        imgui.text(f"  Working: {asm.state.work_remaining} ticks left")
                     for ct_val, count in sorted(asm.state.remaining_cost.items()):
                         if count > 0:
                             imgui.text(f"  {CargoType(ct_val).name}: {count}")
@@ -302,7 +299,10 @@ class UIBase:
             lab = labs[0]
             imgui.separator()
             imgui.text("Lab")
-            status = "Idle" if (lab.state is None or lab.state.idle) else "Active"
+            if lab.state is None or lab.state.work_remaining == 0:
+                status = "Ready"
+            else:
+                status = f"Working ({lab.state.work_remaining} ticks left)"
             imgui.text(f"Status: {status}")
 
     def _draw_research_panels(self, orch):

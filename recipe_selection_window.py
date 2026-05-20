@@ -257,6 +257,19 @@ class RecipeSelectionWindow:
             else:
                 imgui.text("Recipe: (unknown)")
 
+            # Working / waiting status
+            if entity.state.work_remaining > 0:
+                imgui.text_colored(imgui.ImVec4(1.0, 0.8, 0.2, 1.0),
+                    f"Working: {entity.state.work_remaining}/{entity.state.work_duration} ticks left")
+            else:
+                # Check if all ingredients are gathered
+                if (entity.state.remaining_cost
+                        and all(v <= 0 for v in entity.state.remaining_cost.values())):
+                    imgui.text_colored(imgui.ImVec4(0.5, 1.0, 0.5, 1.0),
+                        "Ready to start work")
+                else:
+                    imgui.text("Waiting for ingredients")
+
             # Materials remaining
             if entity.state.remaining_cost:
                 remaining = {ct: n for ct, n in entity.state.remaining_cost.items() if n > 0}

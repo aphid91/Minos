@@ -17,10 +17,15 @@ class AssemblerState:
     target_recipe_id: which recipe this assembler is producing (None = unassigned).
     remaining_cost: CargoType(int) -> units still needed before completion.
     cost_template: the full cost dict to reset from after each completion.
+    work_remaining: ticks of work left before current craft completes (0 = ready).
+    work_duration: total work ticks per craft (pre-computed from recipe time_cost
+                   and GLOBAL_COST_MODS at assignment time).
     """
     target_recipe_id: int | None = None
     remaining_cost: dict[int, int] = field(default_factory=dict)
     cost_template: dict[int, int] = field(default_factory=dict)
+    work_remaining: int = 0
+    work_duration: int = 0
 
 
 @dataclass
@@ -28,12 +33,10 @@ class LabState:
     """Mutable runtime state for a lab entity.
 
     target_recipe_id: which recipe this lab is researching (None = unassigned).
-    idle: whether the lab is waiting for an adjacent assembler to activate it.
-    # TODO: lab productivity gating — when non-1.0 lab productivities arrive,
-    # track an activation counter requiring ceil(1/productivity) completions.
+    work_remaining: ticks of work remaining before research is awarded (0 = ready).
     """
     target_recipe_id: int | None = None
-    idle: bool = True
+    work_remaining: int = 0
 
 
 class Entity:

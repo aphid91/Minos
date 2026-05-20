@@ -973,17 +973,27 @@ class Orchestrator:
 
         Works on any Entity reference (selected or on board).
         Creates/replaces the entity's AssemblerState with converted costs.
+        Applies GLOBAL_COST_MODS based on the recipe's entity type.
         """
         if entity.entity_type != EntityType.ASSEMBLER:
             return
         recipe = self.player_state.recipes.get(target_recipe_id)
         if recipe is None:
             return
-        converted = cost_to_cargo_types(recipe.cost, entity.productivity)
+        from engine.schedule import GLOBAL_COST_MODS
+        ore_mult, electron_mult, time_mult = GLOBAL_COST_MODS[int(recipe.entity_type)]
+        converted = cost_to_cargo_types(
+            recipe.cost, entity.productivity,
+            ore_mult=ore_mult, electron_mult=electron_mult,
+        )
+        import math as _math
+        work_duration = _math.ceil(recipe.time_cost * time_mult)
         entity.state = AssemblerState(
             target_recipe_id=target_recipe_id,
             remaining_cost=dict(converted),
             cost_template=converted,
+            work_remaining=0,
+            work_duration=work_duration,
         )
 
     def open_recipe_selection(self, mode: str, **kwargs):

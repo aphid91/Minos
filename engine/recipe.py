@@ -83,6 +83,7 @@ class Recipe:
     cost: dict                        # dict[CargoType, int] -- CargoType deferred to Step 5
     speed: float
     productivity: float
+    time_cost: int = 0                # base ticks of work after ingredients gathered
     # Fields that are no-ops until later steps:
     extras: object = None             # RecipeExtras -- Step 5-6
     research_threshold: int = 0       # Step 10+
@@ -109,19 +110,57 @@ def _build_species_cargo_map() -> dict[str, CargoType]:
 SPECIES_NAME_TO_CARGO: dict[str, CargoType] = _build_species_cargo_map()
 
 
-def cost_to_cargo_types(cost: dict, productivity: float = 1.0) -> dict[int, int]:
+# ── Cost helper functions ──────────────────────────────────────
+# These are swappable: to change which metric drives which cost
+# component, just swap which helper is called in create_starting_recipes()
+# and mint_recipe().
+
+def compute_surface_area(cells) -> int:
+    """Count cells orthogonally adjacent to footprint but not in it.
+
+    *cells* is an iterable of (x, y) pairs (the footprint).
+    """
+    footprint = set((int(x), int(y)) for x, y in cells)
+    adjacent: set[tuple[int, int]] = set()
+    for x, y in footprint:
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nb = (x + dx, y + dy)
+            if nb not in footprint:
+                adjacent.add(nb)
+    return len(adjacent)
+
+
+def compute_footprint_area(cells) -> int:
+    """Count the number of cells in the footprint."""
+    return sum(1 for _ in cells)
+
+
+def compute_mino_count(mino_templates) -> int:
+    """Count the number of minos in the recipe."""
+    return len(mino_templates)
+
+
+def cost_to_cargo_types(
+    cost: dict,
+    productivity: float = 1.0,
+    ore_mult: float = 1.0,
+    electron_mult: float = 1.0,
+) -> dict[int, int]:
     """Convert a recipe cost dict (string keys) to CargoType-keyed remaining cost.
 
-    Each value is divided by *productivity* and rounded up (ceil).
+    Each value is multiplied by the appropriate cost modifier, then divided
+    by *productivity* and rounded up (ceil).
     Keys are int(CargoType) for efficient comparison with entity.cargo values.
     """
     result: dict[int, int] = {}
     for key, count in cost.items():
         if key == "electron":
             ct = CargoType.ELECTRON
+            adjusted = count * electron_mult
         else:
             ct = SPECIES_NAME_TO_CARGO[key]
-        result[int(ct)] = math.ceil(count / productivity)
+            adjusted = count * ore_mult
+        result[int(ct)] = math.ceil(adjusted / productivity)
     return result
 
 
@@ -183,8 +222,15 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             gap_offset = max_y + 2  # +1 for gap cell, +1 for next mino start
             t2 = MinoTemplate(species, Transform(0, gap_offset+2, 2))#+2 because we rotate it upside down
             minos_t = (t1, t2)
-            # Cost: 8 ore (2 footprints * 4 cells) + 2 electrons
-            cost = {species.name: 8, "electron": 2}
+            # Gather all footprint cells (both minos in world coords)
+            all_cells = list(cells)
+            t2_xf = Transform(0, gap_offset+2, 2)
+            import numpy as _np
+            t2_world = t2_xf.apply(_np.array(cells, dtype=_np.int32))
+            all_cells.extend((int(r[0]), int(r[1])) for r in t2_world)
+            cost = {species.name: compute_footprint_area(all_cells),
+                    "electron": compute_mino_count(minos_t)}
+            time_cost = compute_surface_area(all_cells)
             name = "Bridge"
             # Output above second mino
             max_y_2 = gap_offset + max_y  # max y of second mino in local coords
@@ -193,8 +239,10 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             )
         else:
             minos_t = (MinoTemplate(species, Transform(0, 0, 0)),)
-            # Cost: 4 ore (1 footprint * 4 cells) + 1 electron
-            cost = {species.name: 4, "electron": 1}
+            all_cells = list(species.cells)
+            cost = {species.name: compute_footprint_area(all_cells),
+                    "electron": compute_mino_count(minos_t)}
+            time_cost = compute_surface_area(all_cells)
             name = etype.name.capitalize()
 
         # Belt output: right of footprint
@@ -247,6 +295,7 @@ def create_starting_recipes(rng=None) -> list[Recipe]:
             cost=cost,
             speed=0.01,
             productivity=.50,
+            time_cost=time_cost,
             extras=extras,
         ))
 

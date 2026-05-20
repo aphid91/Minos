@@ -32,3 +32,18 @@ GLOBAL_STAT_MODS: list[tuple[float, float]] = [
     (1.0,  1.0),   # LAB
     (0.25, 1.0),   # PYLON     — 1/4 speed
 ]
+
+
+# Global cost multipliers: (ore_mult, electron_mult, time_mult),
+# indexed by EntityType int value.
+# These modify the cost of building each entity type.
+# BELT=0, SPLITTER=1, BRIDGE=2, ASSEMBLER=3, DRILL=4, LAB=5, PYLON=6
+GLOBAL_COST_MODS: list[tuple[float, float, float]] = [
+    (0.25, 0.25, 1.0),   # BELT      — cheap to build
+    (1.0,  1.0,  1.0),   # SPLITTER
+    (1.0,  1.0,  1.0),   # BRIDGE
+    (1.0,  1.0,  1.0),   # ASSEMBLER
+    (1.0,  1.0,  1.0),   # DRILL
+    (1.5,  2.0,  1.5),   # LAB       — expensive to build
+    (1.0,  1.0,  1.0),   # PYLON
+]

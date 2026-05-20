@@ -99,7 +99,8 @@ def mint_recipe(
         )
         mino_templates.append(mt)
 
-    # Compute cost: footprint cells per species -> ore, mino count -> electrons
+    # Compute cost using helper functions (swappable cost rules)
+    footprint = compute_footprint(board)
     species_cell_counts: dict[str, int] = {}
     for mino in placed_minos:
         name = mino.species.name
@@ -108,6 +109,7 @@ def mint_recipe(
 
     cost: dict[str, int] = dict(species_cell_counts)
     cost["electron"] = len(placed_minos)
+    time_cost = len(compute_adjacent_cells(footprint, board.width, board.height))
 
     # Compute stats from schedule
     new_tier = parent_recipe.tier + 1
@@ -138,6 +140,7 @@ def mint_recipe(
         cost=cost,
         speed=speed,
         productivity=productivity,
+        time_cost=time_cost,
         extras=adjusted_extras,
         source_constraints=dict(challenge.constraints),
     )

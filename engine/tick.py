@@ -317,22 +317,26 @@ def _compute_assembler_intent(entity, entity_board):
 # ── Lab behavior ───────────────────────────────────────────────
 
 def _compute_lab_intent(entity, entity_board):
-    """Compute lab's intent: emit research if active, nothing if idle.
+    """Compute lab's intent: tick down work_remaining, emit research when done.
 
-    When active, the lab emits a ProduceResearchIntent and returns to idle.
-    Activation is handled externally by assembler completion in post-apply.
+    When work_remaining > 0, the lab is working. Each fired tick decrements by 1.
+    When it reaches 0, the lab emits ProduceResearchIntent and returns to ready.
+    When work_remaining == 0, the lab is ready (waiting for assembler activation).
     """
     state = entity.state
     if state is None or state.target_recipe_id is None:
         return None
-    if state.idle:
-        return None
-    # Lab is active: produce research and go back to idle
-    state.idle = True
-    return ProduceResearchIntent(
-        lab_id=entity.id,
-        target_recipe_id=state.target_recipe_id,
-    )
+    if state.work_remaining <= 0:
+        return None  # Ready state: waiting for activation
+    # Working: decrement
+    state.work_remaining -= 1
+    if state.work_remaining <= 0:
+        # Work complete: produce research, return to ready
+        return ProduceResearchIntent(
+            lab_id=entity.id,
+            target_recipe_id=state.target_recipe_id,
+        )
+    return None  # Still working, no output yet
 
 
 # ── Power gating ────────────────────────────────────────────────
@@ -452,6 +456,37 @@ def _resolve_conflicts(intents, entity_board):
     return resolved
 
 
+# ── Assembler completion helper ───────────────────────────────────
+
+def _assembler_complete(entity, entity_board, produced_recipe_ids,
+                        research_recipe_ids):
+    """Handle assembler craft completion: activate a ready lab or produce to inventory."""
+    recipe_id = entity.state.target_recipe_id
+    entity.activation_count += 1
+
+    # Check for adjacent ready labs (work_remaining == 0)
+    adj_labs = sorted(
+        [adj for adj in _adjacent_entities(entity, entity_board)
+         if (adj.entity_type == EntityType.LAB
+             and adj.state is not None
+             and adj.state.work_remaining == 0)],
+        key=lambda e: e.id,
+    )
+    if adj_labs:
+        # Activate one lab via round-robin; output is consumed
+        chosen = adj_labs[entity.activation_count % len(adj_labs)]
+        chosen.state.target_recipe_id = recipe_id
+        chosen.activation_count += 1
+        if entity.state.work_duration > 0:
+            chosen.state.work_remaining = entity.state.work_duration
+        else:
+            # Zero time cost: lab produces research immediately
+            research_recipe_ids.append(recipe_id)
+    else:
+        # No ready lab — output goes to player inventory
+        produced_recipe_ids.append(recipe_id)
+
+
 # ── Tick driver ───────────────────────────────────────────────────
 
 def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
@@ -509,36 +544,36 @@ def tick(entity_board: EntityBoard) -> tuple[int, list[int], list[int]]:
     for entity, intent in resolved:
         _apply_intent(intent, entity, entity_board, research_recipe_ids)
 
-    # ── Post-apply: assembler completion check ─────────────────
+    # ── Post-apply: assembler working + completion check ─────────
     produced_recipe_ids: list[int] = []
     for entity in fired:
-        if (entity.entity_type == EntityType.ASSEMBLER
-                and entity.state is not None
-                and entity.state.target_recipe_id is not None
-                and entity.state.remaining_cost):
-            if all(v <= 0 for v in entity.state.remaining_cost.values()):
-                recipe_id = entity.state.target_recipe_id
-                entity.activation_count += 1
-                # Check for adjacent idle labs (any idle lab accepts any recipe)
-                adj_labs = sorted(
-                    [adj for adj in _adjacent_entities(entity, entity_board)
-                     if (adj.entity_type == EntityType.LAB
-                         and adj.state is not None
-                         and adj.state.idle)],
-                    key=lambda e: e.id,
-                )
-                if adj_labs:
-                    # Activate one lab via round-robin; output is consumed
-                    chosen = adj_labs[entity.activation_count % len(adj_labs)]
-                    chosen.state.idle = False
-                    chosen.state.target_recipe_id = recipe_id
-                    chosen.activation_count += 1
-                else:
-                    # No matching lab — output goes to player inventory
-                    produced_recipe_ids.append(recipe_id)
+        if (entity.entity_type != EntityType.ASSEMBLER
+                or entity.state is None
+                or entity.state.target_recipe_id is None):
+            continue
 
-                # Reset remaining_cost for next production cycle
-                entity.state.remaining_cost = dict(entity.state.cost_template)
+        state = entity.state
+
+        # A. If currently working, decrement work_remaining
+        if state.work_remaining > 0:
+            state.work_remaining -= 1
+            if state.work_remaining <= 0:
+                # Work complete — fire completion event
+                _assembler_complete(entity, entity_board, produced_recipe_ids,
+                                    research_recipe_ids)
+
+        # B. If not working and all ingredients gathered, start working
+        if (state.work_remaining <= 0
+                and state.remaining_cost
+                and all(v <= 0 for v in state.remaining_cost.values())):
+            # Consume ingredients: reset remaining_cost for next batch
+            state.remaining_cost = dict(state.cost_template)
+            # Start work countdown
+            state.work_remaining = state.work_duration
+            # If work_duration is 0 (instant), complete immediately
+            if state.work_remaining <= 0:
+                _assembler_complete(entity, entity_board, produced_recipe_ids,
+                                    research_recipe_ids)
 
     # Increment global tick counter
     entity_board.tick_count += 1

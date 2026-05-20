@@ -76,6 +76,7 @@ def _ser_recipe(recipe: Recipe) -> dict:
         "cost": recipe.cost,
         "speed": recipe.speed,
         "productivity": recipe.productivity,
+        "time_cost": recipe.time_cost,
         "extras": _ser_extras(recipe.extras),
         "source_constraints": sc,
     }
@@ -118,12 +119,14 @@ def _ser_entity_state(state) -> dict | None:
                                for k, v in state.remaining_cost.items()},
             "cost_template": {str(k): v
                               for k, v in state.cost_template.items()},
+            "work_remaining": state.work_remaining,
+            "work_duration": state.work_duration,
         }
     if isinstance(state, LabState):
         return {
             "type": "lab",
             "target_recipe_id": state.target_recipe_id,
-            "idle": state.idle,
+            "work_remaining": state.work_remaining,
         }
     return None
 
@@ -224,6 +227,7 @@ def _de_recipe(d: dict) -> Recipe:
         cost=d["cost"],
         speed=d["speed"],
         productivity=d["productivity"],
+        time_cost=d.get("time_cost", 0),
         extras=_de_extras(d.get("extras")),
         source_constraints=sc,
     )
@@ -253,10 +257,12 @@ def _de_entity_state(d: dict | None):
                             for k, v in d["remaining_cost"].items()},
             cost_template={int(k): v
                            for k, v in d["cost_template"].items()},
+            work_remaining=d.get("work_remaining", 0),
+            work_duration=d.get("work_duration", 0),
         )
     if d["type"] == "lab":
         return LabState(target_recipe_id=d["target_recipe_id"],
-                        idle=d["idle"])
+                        work_remaining=d.get("work_remaining", 0))
     return None
 
 
