@@ -8,6 +8,7 @@ from imgui_bundle import imgui
 from engine.player_state import PlayerState
 from engine.entity_type import EntityType
 from tier_colors import tier_color
+from recipe_filter import RecipeFilter
 
 
 class InventoryWindow:
@@ -16,12 +17,20 @@ class InventoryWindow:
     def __init__(self, player_state: PlayerState, orchestrator):
         self.player_state = player_state
         self.orchestrator = orchestrator
+        self._filter = RecipeFilter()
 
     def frame(self):
         imgui.begin("Inventory")
 
+        self._filter.draw("inv")
+        imgui.separator()
+
         for etype in EntityType:
             recipes = self.player_state.recipes_of_type(etype)
+            if not recipes:
+                continue
+
+            recipes = [r for r in recipes if self._filter.passes(r)]
             if not recipes:
                 continue
 

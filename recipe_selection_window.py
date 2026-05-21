@@ -11,8 +11,9 @@ from engine.player_state import PlayerState
 from engine.entity_type import EntityType
 from engine.recipe import Recipe
 from engine.cargo import CargoType
-from engine.machine_restrictions import is_recipe_legal
+from engine.machine_restrictions import is_recipe_legal, species_overlap_count
 from tier_colors import tier_color
+from recipe_filter import RecipeFilter
 
 
 class RecipeSelectionWindow:
@@ -41,8 +42,8 @@ class RecipeSelectionWindow:
         self._delete_recipe_id: int | None = None
         self._open_delete_modal: bool = False
 
-        # Tier filter
-        self._hide_below: int = -1  # -1 = show all, 0 = hide tier 0, 1 = hide 0-1
+        # Shared filter component
+        self._filter = RecipeFilter()
 
     def open(self, mode: str, **kwargs):
         """Open the window in a specific mode with context data."""
@@ -241,6 +242,37 @@ class RecipeSelectionWindow:
 
         self._draw_context_menu(recipe)
 
+    def _draw_recipe_column(self, etype: EntityType):
+        """Draw all recipes for an entity type in the current column."""
+        recipes = self.player_state.recipes_of_type(etype)
+        recipes = [r for r in recipes if self._filter.passes(r)]
+        if not recipes:
+            return
+        imgui.text_disabled(f"-- {etype.name.capitalize()} --")
+        for recipe in sorted(recipes, key=lambda r: r.tier):
+            is_illegal = (self.mode == "assembler"
+                          and self._assembler_entity is not None
+                          and not is_recipe_legal(self._assembler_entity, recipe))
+            if is_illegal:
+                imgui.begin_disabled()
+            self._draw_recipe_entry(recipe)
+            if is_illegal:
+                imgui.end_disabled()
+                if imgui.is_item_hovered(imgui.HoveredFlags_.for_tooltip):
+                    self._draw_illegal_tooltip(recipe)
+
+    def _draw_illegal_tooltip(self, recipe: Recipe):
+        """Show tooltip explaining why a recipe is illegal for this assembler."""
+        entity = self._assembler_entity
+        overlap = species_overlap_count(entity, recipe)
+        required_overlap = max(0, recipe.tier - 2)
+        imgui.begin_tooltip()
+        imgui.text(f"Color overlap: {overlap}")
+        imgui.text(f"Assembler effective tier = {overlap} + {entity.tier}")
+        imgui.text(f"Recipe requires tier {recipe.tier}")
+        imgui.text(f"Recipe requires overlap {required_overlap}")
+        imgui.end_tooltip()
+
     def _draw_assembler_status(self):
         """Draw assembler machine status when in assembler mode."""
         entity = self._assembler_entity
@@ -306,22 +338,11 @@ class RecipeSelectionWindow:
                                       imgui.ImVec2(0, 1))
             self._set_position = False
 
-        expanded, opened = imgui.begin(title, True, imgui.WindowFlags_.menu_bar)
+        expanded, opened = imgui.begin(title, True)
         if not opened:
             self.close()
             imgui.end()
             return
-
-        if imgui.begin_menu_bar():
-            if imgui.begin_menu("Hide low tiers"):
-                max_tier = max((r.tier for r in self.player_state.recipes.values()), default=0)
-                if imgui.menu_item("(None)", "", self._hide_below == -1)[0]:
-                    self._hide_below = -1
-                for t in range(max_tier):
-                    if imgui.menu_item(f"Tier {t}", "", self._hide_below == t)[0]:
-                        self._hide_below = t
-                imgui.end_menu()
-            imgui.end_menu_bar()
 
         # Track whether this window or its child popups are hovered
         self._hovered = imgui.is_window_hovered(
@@ -331,6 +352,10 @@ class RecipeSelectionWindow:
         # Assembler status panel (above recipe list)
         if self.mode == "assembler":
             self._draw_assembler_status()
+
+        # Filter bar (species + tier)
+        self._filter.draw("rsel")
+        imgui.separator()
 
         # Two-column layout
         if imgui.begin_table("recipe_cols", 2,
@@ -343,30 +368,12 @@ class RecipeSelectionWindow:
             imgui.table_next_column()
             for etype in [EntityType.BELT, EntityType.BRIDGE,
                           EntityType.SPLITTER, EntityType.PYLON]:
-                recipes = self.player_state.recipes_of_type(etype)
-                if self._hide_below >= 0:
-                    recipes = [r for r in recipes if r.tier > self._hide_below]
-                if self.mode == "assembler" and self._assembler_entity is not None:
-                    recipes = [r for r in recipes
-                               if is_recipe_legal(self._assembler_entity, r)]
-                if recipes:
-                    imgui.text_disabled(f"-- {etype.name.capitalize()} --")
-                    for recipe in sorted(recipes, key=lambda r: r.tier):
-                        self._draw_recipe_entry(recipe)
+                self._draw_recipe_column(etype)
 
             # Right column: Assembler, Drill, Lab
             imgui.table_next_column()
             for etype in [EntityType.ASSEMBLER, EntityType.DRILL, EntityType.LAB]:
-                recipes = self.player_state.recipes_of_type(etype)
-                if self._hide_below >= 0:
-                    recipes = [r for r in recipes if r.tier > self._hide_below]
-                if self.mode == "assembler" and self._assembler_entity is not None:
-                    recipes = [r for r in recipes
-                               if is_recipe_legal(self._assembler_entity, r)]
-                if recipes:
-                    imgui.text_disabled(f"-- {etype.name.capitalize()} --")
-                    for recipe in sorted(recipes, key=lambda r: r.tier):
-                        self._draw_recipe_entry(recipe)
+                self._draw_recipe_column(etype)
 
             imgui.end_table()
 
