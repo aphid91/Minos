@@ -220,6 +220,8 @@ class UIBase:
         imgui.separator()
         eb = orch.entity_board
         imgui.text(f"Tick: {eb.tick_count}")
+        imgui.text(f"TPS: {orch.tps:.0f}")
+        imgui.text(f"FPS: {orch.fps:.0f}")
         imgui.text(f"Entities: {len(eb._entities)}")
         if imgui.button("Step Tick"):
             orch.step_tick()

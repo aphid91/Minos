@@ -91,6 +91,13 @@ class Orchestrator:
         self.paused = False
         self.ticks_per_frame: int = 1
 
+        # FPS / TPS tracking
+        self._fps_accum: float = 0.0
+        self._fps_frames: int = 0
+        self._tps_accum_ticks: int = 0
+        self.fps: float = 0.0
+        self.tps: float = 0.0
+
         # Placement mode state
         self._place_recipe_id: int | None = None
         self._place_entity: Entity | None = None
@@ -1680,9 +1687,22 @@ class Orchestrator:
 
     def frame(self, dt):
         # Game board always ticks when unpaused, even during research
+        ticks_this_frame = 0
         if not self.paused:
             for _ in range(self.ticks_per_frame):
                 self._step_game_tick()
+                ticks_this_frame += 1
+
+        # Accumulate FPS / TPS
+        self._fps_accum += dt
+        self._fps_frames += 1
+        self._tps_accum_ticks += ticks_this_frame
+        if self._fps_accum >= 1.0:
+            self.fps = self._fps_frames / self._fps_accum
+            self.tps = self._tps_accum_ticks / self._fps_accum
+            self._fps_accum = 0.0
+            self._fps_frames = 0
+            self._tps_accum_ticks = 0
 
         # Camera input handling
         viewport_focused = self.viewport.viewport_focused
