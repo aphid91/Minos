@@ -80,6 +80,14 @@ class Orchestrator:
         self._place_recipe_id: int | None = None
         self._place_entity: Entity | None = None
 
+        # Drag-to-place state
+        self._place_dragging: bool = False
+        self._place_drag_axis: str | None = None       # "h" or "v"
+        self._place_drag_origin: tuple[int, int] | None = None
+        self._place_drag_step: int = 0                  # signed step size in cells
+        self._place_drag_count: int = 0                 # pieces placed so far in drag
+        self._place_drag_bbox: tuple[int, int] | None = None  # (width, height) in cells
+
         # Ore placement debug state
         self._ore_place_type = None  # CargoType | None — active ore brush
 
@@ -247,8 +255,11 @@ class Orchestrator:
                     self._move_right_down()
 
         elif self.mode == "place":
-            if button == glfw.MOUSE_BUTTON_LEFT and action == glfw.PRESS:
-                self._place_confirm()
+            if button == glfw.MOUSE_BUTTON_LEFT:
+                if action == glfw.PRESS:
+                    self._place_drag_begin()
+                elif action == glfw.RELEASE:
+                    self._place_drag_end()
             elif button == glfw.MOUSE_BUTTON_RIGHT and action == glfw.PRESS:
                 self._place_cancel()
 
@@ -306,6 +317,8 @@ class Orchestrator:
 
         # Rotation: works whenever selection is non-empty, in any mode
         if key == glfw.KEY_R and len(self.selection) > 0:
+            if self._place_dragging:
+                self._place_drag_end()
             direction = 1 if (mods & glfw.MOD_SHIFT) else -1
             # In move/place mode use the tracking anchor; otherwise use cursor position
             if self.anchor_cell is not None:
@@ -710,6 +723,14 @@ class Orchestrator:
 
     # ── Placement mode ─────────────────────────────────────────────
 
+    def _entity_bbox(self, entity: Entity) -> tuple[int, int]:
+        """Return (width, height) of the entity's bounding box in grid cells."""
+        import numpy as np
+        all_cells = np.vstack([m.world_cells() for m in entity.minos])
+        min_x, min_y = all_cells.min(axis=0)
+        max_x, max_y = all_cells.max(axis=0)
+        return (int(max_x - min_x + 1), int(max_y - min_y + 1))
+
     def _create_entity_from_recipe(self, recipe, cx: int = 0, cy: int = 0) -> Entity:
         """Create a new Entity from a recipe at world position (cx, cy).
 
@@ -824,6 +845,42 @@ class Orchestrator:
         self._research_place_species = None
         self.last_mouse_cell = None
         self.mode = "select"
+        self._place_drag_end()
+
+    def _place_drag_begin(self):
+        """Place the first piece and start tracking a drag-to-place operation."""
+        ghost_before = self._place_entity
+        # Record where the ghost actually is before placing — this is the
+        # true anchor for the drag line, not the current mouse position
+        # (which may have drifted since the last _update_place frame).
+        placed_ref = ghost_before.minos[0].transform
+        placed_origin = (placed_ref.x, placed_ref.y)
+
+        self._place_confirm()
+
+        # If confirm failed (collision), the entity reference is unchanged
+        if self._place_entity is ghost_before:
+            return
+        # If inventory was exhausted, we've already exited place mode
+        if self.mode != "place":
+            return
+
+        # Successfully placed — start drag tracking
+        self._place_drag_bbox = self._entity_bbox(ghost_before)
+        self._place_drag_origin = placed_origin
+        self._place_dragging = True
+        self._place_drag_axis = None
+        self._place_drag_step = 0
+        self._place_drag_count = 1
+
+    def _place_drag_end(self):
+        """Clear all drag-to-place tracking state."""
+        self._place_dragging = False
+        self._place_drag_axis = None
+        self._place_drag_origin = None
+        self._place_drag_step = 0
+        self._place_drag_count = 0
+        self._place_drag_bbox = None
 
     def _spawn_next_ghost_recipe(self, recipe_id: int, template: Entity | None = None):
         """Create a new ghost entity for continuous recipe-based placement.
@@ -870,12 +927,107 @@ class Orchestrator:
 
         vp_mouse = self.viewport.viewport_mouse
         current_cell = self._screen_to_grid(vp_mouse)
-        dx = current_cell[0] - self.last_mouse_cell[0]
-        dy = current_cell[1] - self.last_mouse_cell[1]
 
+        if self._place_dragging and self._place_drag_origin is not None:
+            self._update_place_drag(current_cell)
+        else:
+            dx = current_cell[0] - self.last_mouse_cell[0]
+            dy = current_cell[1] - self.last_mouse_cell[1]
+            if dx != 0 or dy != 0:
+                self.selection.translate(dx, dy)
+                self.last_mouse_cell = current_cell
+
+    def _update_place_drag(self, current_cell: tuple[int, int]):
+        """Per-frame update during a drag-to-place operation."""
+        ox, oy = self._place_drag_origin
+        mx, my = current_cell
+        bbox_w, bbox_h = self._place_drag_bbox
+
+        if self._place_drag_axis is None:
+            # Axis not yet locked — check if displacement is large enough
+            disp_x = mx - ox
+            disp_y = my - oy
+
+            if abs(disp_x) >= bbox_w and abs(disp_x) >= abs(disp_y):
+                self._place_drag_axis = "h"
+                self._place_drag_step = bbox_w if disp_x > 0 else -bbox_w
+            elif abs(disp_y) >= bbox_h:
+                self._place_drag_axis = "v"
+                self._place_drag_step = bbox_h if disp_y > 0 else -bbox_h
+            else:
+                # Not enough displacement — ghost follows cursor freely
+                dx = mx - self.last_mouse_cell[0]
+                dy = my - self.last_mouse_cell[1]
+                if dx != 0 or dy != 0:
+                    self.selection.translate(dx, dy)
+                    self.last_mouse_cell = current_cell
+                return
+
+        # Axis is locked — compute how many placements should exist
+        step = self._place_drag_step
+        if self._place_drag_axis == "h":
+            displacement = mx - ox
+        else:
+            displacement = my - oy
+
+        # Only count forward along the locked direction (same sign as step)
+        if step > 0:
+            effective = max(displacement, 0)
+        else:
+            effective = max(-displacement, 0)
+        target_count = effective // abs(step) + 1
+
+        # Move ghost to its expected position on the drag line
+        if self._place_drag_axis == "h":
+            target_x = ox + self._place_drag_count * step
+            target_y = oy
+        else:
+            target_x = ox
+            target_y = oy + self._place_drag_count * step
+
+        dx = target_x - self.last_mouse_cell[0]
+        dy = target_y - self.last_mouse_cell[1]
         if dx != 0 or dy != 0:
             self.selection.translate(dx, dy)
-            self.last_mouse_cell = current_cell
+            self.last_mouse_cell = (target_x, target_y)
+
+        # Place pieces until we've caught up to target_count
+        while self._place_drag_count < target_count:
+            # Check inventory before placing
+            if (self.board_mode == "game"
+                    and self._place_recipe_id is not None
+                    and not self.player_state.can_place(self._place_recipe_id)):
+                self._place_dragging = False
+                return
+
+            ghost_before = self._place_entity
+            self._place_confirm()
+
+            if self._place_entity is ghost_before:
+                # Collision — stop dragging
+                self._place_dragging = False
+                return
+
+            if self.mode != "place":
+                # Inventory exhausted during confirm
+                self._place_dragging = False
+                return
+
+            self._place_drag_count += 1
+
+            # Move the new ghost to its next expected position
+            if self._place_drag_axis == "h":
+                next_x = ox + self._place_drag_count * step
+                next_y = oy
+            else:
+                next_x = ox
+                next_y = oy + self._place_drag_count * step
+
+            gx = next_x - self.last_mouse_cell[0]
+            gy = next_y - self.last_mouse_cell[1]
+            if gx != 0 or gy != 0:
+                self.selection.translate(gx, gy)
+                self.last_mouse_cell = (next_x, next_y)
 
     # ── Port visualization ──────────────────────────────────────
 

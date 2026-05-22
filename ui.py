@@ -157,8 +157,13 @@ class UIBase:
             # ── Mode switch buttons ──────────────────────────────
             if orch.board_mode == "game":
                 if imgui.button("Switch to Research"):
-                    _name, factory = ALL_TEST_CHALLENGES[0]
-                    orch.switch_to_research(factory())
+                    # Resume existing challenge if one is active;
+                    # otherwise fall back to default test challenge.
+                    if orch._active_challenge is not None:
+                        orch.switch_to_research(orch._active_challenge)
+                    else:
+                        _name, factory = ALL_TEST_CHALLENGES[0]
+                        orch.switch_to_research(factory())
             else:
                 if imgui.button("Switch to Game"):
                     orch.switch_to_game()
