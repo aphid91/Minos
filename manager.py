@@ -50,6 +50,20 @@ CLICK_DRAG_THRESHOLD_PX = 4
 PLACE_DRAG_THRESHOLD_PX = 25
 
 
+def _adjacency_mask(ox, oy, footprint):
+    """Return a 4-bit uint8: bit0=up, bit1=right, bit2=down, bit3=left."""
+    mask = 0
+    if (ox, oy + 1) in footprint:
+        mask |= 1   # up
+    if (ox + 1, oy) in footprint:
+        mask |= 2   # right
+    if (ox, oy - 1) in footprint:
+        mask |= 4   # down
+    if (ox - 1, oy) in footprint:
+        mask |= 8   # left
+    return mask
+
+
 class Orchestrator:
     def __init__(self, window, ctx):
         self.window = window
@@ -1072,10 +1086,10 @@ class Orchestrator:
             self._mark_entity_ports(self._place_entity, grid)
 
         # I/O pick mode: show picked output ports
-        if self.mode == "io_pick":
+        if self.mode == "io_pick" and self._io_pick_footprint:
             for x, y in self._io_pick_outputs:
                 if 0 <= x < grid.shape[0] and 0 <= y < grid.shape[1]:
-                    grid[x, y] = 1
+                    grid[x, y] = _adjacency_mask(x, y, self._io_pick_footprint)
 
         self.board._port_dirty = True
 
@@ -1084,6 +1098,12 @@ class Orchestrator:
         extras = entity.extras
         if extras is None:
             return
+
+        # Collect all world cells occupied by this entity
+        footprint = set()
+        for m in entity.minos:
+            for cell in m.world_cells():
+                footprint.add((int(cell[0]), int(cell[1])))
 
         mino = entity.minos[0]
         wx, wy = mino.transform.x, mino.transform.y
@@ -1102,7 +1122,7 @@ class Orchestrator:
         for offset in offsets:
             ox, oy = _world_offset(offset, orientation, wx, wy)
             if 0 <= ox < grid.shape[0] and 0 <= oy < grid.shape[1]:
-                grid[ox, oy] = 1
+                grid[ox, oy] = _adjacency_mask(ox, oy, footprint)
 
     # ── Pylon power overlay ─────────────────────────────────────
 

@@ -8,7 +8,7 @@ uniform float zoom;           // 1.0 = default, >1 = zoomed in
 uniform vec2 canvas_size;     // grid texture dimensions in pixels
 uniform vec2 target_size;     // render target dimensions in pixels
 uniform vec4 selection_box;   // (x0, y0, x1, y1) in grid-cell coords; vec4(0) = inactive
-uniform usampler2D port_tex;  // per-cell port overlay: 0=none, 1=output port
+uniform usampler2D port_tex;  // per-cell port overlay: 0=none, bits: 1=up 2=right 4=down 8=left
 uniform usampler2D pylon_tex; // per-cell power overlay: 0=unpowered, 1=powered
 uniform int overlay_count;    // 0..64: active overlay circles
 uniform vec4 overlays[64];   // (frac_x, frac_y, hue, radius) per overlay circle
@@ -163,7 +163,28 @@ vec3 hsv2rgb(vec3 c) {
     vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
     return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
 }
-
+float sdSegment( in vec2 p, in vec2 a, in vec2 b )
+{
+    vec2 pa = p-a, ba = b-a;
+    float h = clamp( dot(pa,ba)/dot(ba,ba), 0.0, 1.0 );
+    return length( pa - ba*h );
+}
+vec4 map_port_overlay(vec2 p, uint port_val){
+    float d = 1000;
+    for(int i =0;i<4;i++){
+        uint mask = 1<<i;
+        bool fromdir = (port_val&mask)>0u;
+        if(fromdir){
+            vec2 dir = vec2((i%2)*(2-i),((i+1)%2)*(1-i));
+            vec2 dirprime = dir.yx*vec2(-1,1);
+            d = min(d, sdSegment(p,vec2(0),dir*1.5+dirprime)-.1);
+            d = min(d,sdSegment(p,vec2(0),dir*1.5-dirprime)-.1);
+        }
+    }
+    vec3 col = d>-.051?vec3(0):vec3(1);
+    //float d = sdSegment(p,vec2(0),vec2(0,1))-.1;
+    return vec4(col,1-clamp(d*1000,0,1));
+}
 void main() {
     // Map fragment UV to centered NDC [-1, 1]
     vec2 ndc = (uv - 0.5) * 2.0;
@@ -299,13 +320,12 @@ void main() {
 
     // ── Port overlay ──────────────────────────────────────────────//OUTPUT PORT DIAMOND LOOK HERE
     uint port_val = texelFetch(port_tex, cell, 0).r;
-    if (port_val == 1u) {
-        vec3 port_color = vec3(1.0, 0.6, 0.0);   // output: orange/amber
+    if (port_val != 0u) {
+        //vec4(1.0, 0.6, 0.0);   // output: orange/amber
         // Diamond shape in cell center (visually distinct from cargo dot)
-        vec2 d = abs(cell_frac - 0.5);
-        if (d.x + d.y < 0.35) {
-            fragColor = vec4(port_color, 1.0);
-        }
+        vec2 uv = (cell_frac - 0.5);
+        vec4 port_color = map_port_overlay(uv,port_val);
+        fragColor =mix(fragColor,vec4(port_color.xyz, 1.0),port_color.w);
     }
 
     // ── Pylon power overlay (cell-based) ─────────────────────────
