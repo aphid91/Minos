@@ -47,6 +47,7 @@ _ENTITY_TYPE_HUE = ENTITY_TYPE_HUE
 RESEARCH_BOARD_SIZE = 32
 MINO_BOARD_SIZE = 1024
 CLICK_DRAG_THRESHOLD_PX = 4
+PLACE_DRAG_THRESHOLD_PX = 25
 
 
 class Orchestrator:
@@ -87,6 +88,7 @@ class Orchestrator:
         self._place_drag_step: int = 0                  # signed step size in cells
         self._place_drag_count: int = 0                 # pieces placed so far in drag
         self._place_drag_bbox: tuple[int, int] | None = None  # (width, height) in cells
+        self._place_drag_mouse_start: tuple[float, float] | None = None  # screen px at drag start
 
         # Ore placement debug state
         self._ore_place_type = None  # CargoType | None — active ore brush
@@ -868,6 +870,7 @@ class Orchestrator:
         # Successfully placed — start drag tracking
         self._place_drag_bbox = self._entity_bbox(ghost_before)
         self._place_drag_origin = placed_origin
+        self._place_drag_mouse_start = self.viewport.viewport_mouse
         self._place_dragging = True
         self._place_drag_axis = None
         self._place_drag_step = 0
@@ -881,6 +884,7 @@ class Orchestrator:
         self._place_drag_step = 0
         self._place_drag_count = 0
         self._place_drag_bbox = None
+        self._place_drag_mouse_start = None
 
     def _spawn_next_ghost_recipe(self, recipe_id: int, template: Entity | None = None):
         """Create a new ghost entity for continuous recipe-based placement.
@@ -944,7 +948,21 @@ class Orchestrator:
         bbox_w, bbox_h = self._place_drag_bbox
 
         if self._place_drag_axis is None:
-            # Axis not yet locked — check if displacement is large enough
+            # Require minimum pixel distance before considering axis lock
+            if self._place_drag_mouse_start is not None:
+                vp = self.viewport.viewport_mouse
+                sx, sy = self._place_drag_mouse_start
+                px_dist_sq = (vp[0] - sx) ** 2 + (vp[1] - sy) ** 2
+                if px_dist_sq < PLACE_DRAG_THRESHOLD_PX ** 2:
+                    # Below pixel threshold — ghost follows cursor freely
+                    dx = mx - self.last_mouse_cell[0]
+                    dy = my - self.last_mouse_cell[1]
+                    if dx != 0 or dy != 0:
+                        self.selection.translate(dx, dy)
+                        self.last_mouse_cell = current_cell
+                    return
+
+            # Axis not yet locked — check if grid displacement is large enough
             disp_x = mx - ox
             disp_y = my - oy
 
