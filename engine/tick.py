@@ -7,6 +7,7 @@ is the first implemented behavior.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -22,6 +23,44 @@ from .machine_restrictions import (
 if TYPE_CHECKING:
     from .entity_board import EntityBoard
     from .entity import Entity
+
+
+# ── Profiling ────────────────────────────────────────────────────
+
+PROFILING_ENABLED = False
+
+_PROFILE_INTERVAL = 60  # print summary every N ticks
+
+_profile_data = {
+    'tick_total': 0.0,
+    'powered_cells': 0.0,
+    'phase1_intent': 0.0,
+    'phase2_resolve_apply': 0.0,
+    'post_apply': 0.0,
+    'tick_count': 0,
+    'entity_count': 0,
+    'fired_count': 0,
+    'intent_count': 0,
+}
+
+
+def _print_tick_profile():
+    d = _profile_data
+    n = d['tick_count']
+    if n == 0:
+        return
+    print(f"=== TICK PROFILE ({n} ticks) ===")
+    print(f"  Total tick:        {d['tick_total']*1000/n:7.2f} ms/tick  ({d['tick_total']*1000:7.1f} ms total)")
+    print(f"  Powered cells:     {d['powered_cells']*1000/n:7.2f} ms/tick")
+    print(f"  Phase 1 (intent):  {d['phase1_intent']*1000/n:7.2f} ms/tick")
+    print(f"  Phase 2 (apply):   {d['phase2_resolve_apply']*1000/n:7.2f} ms/tick")
+    print(f"  Post-apply:        {d['post_apply']*1000/n:7.2f} ms/tick")
+    print(f"  Avg entities:      {d['entity_count']//n}")
+    print(f"  Avg fired:         {d['fired_count']//n}")
+    print(f"  Avg intents:       {d['intent_count']//n}")
+    print(f"{'='*40}")
+    for k in d:
+        d[k] = 0
 
 
 # ── Intent dataclasses ────────────────────────────────────────────
@@ -550,13 +589,23 @@ def tick(entity_board: EntityBoard, recipes=None) -> tuple[int, list[int], list[
     - research_recipe_ids lists recipe IDs that received one unit of research
     Increments entity_board.tick_count by 1.
     """
+    if PROFILING_ENABLED:
+        _t0 = time.perf_counter()
+
     # Collect entities sorted by ascending entity ID for determinism.
     entities = sorted(entity_board._entities.values(), key=lambda e: e.id)
 
     # Pre-compute powered cells from all pylons
+    if PROFILING_ENABLED:
+        _t_power = time.perf_counter()
     powered_cells = _compute_powered_cells(entity_board)
+    if PROFILING_ENABLED:
+        _profile_data['powered_cells'] += time.perf_counter() - _t_power
 
     # ── Phase 1: Intent ──────────────────────────────────────────
+    if PROFILING_ENABLED:
+        _t_phase1 = time.perf_counter()
+
     fired: list[Entity] = []
     intents = []  # list[tuple[Entity, intent]]
 
@@ -591,13 +640,25 @@ def tick(entity_board: EntityBoard, recipes=None) -> tuple[int, list[int], list[
         for intent in _compute_intent(entity, entity_board):
             intents.append((entity, intent))
 
+    if PROFILING_ENABLED:
+        _profile_data['phase1_intent'] += time.perf_counter() - _t_phase1
+
     # ── Phase 2: Apply (with conflict resolution) ────────────────
+    if PROFILING_ENABLED:
+        _t_phase2 = time.perf_counter()
+
     resolved = _resolve_conflicts(intents, entity_board)
     research_recipe_ids: list[int] = []
     for entity, intent in resolved:
         _apply_intent(intent, entity, entity_board, research_recipe_ids)
 
+    if PROFILING_ENABLED:
+        _profile_data['phase2_resolve_apply'] += time.perf_counter() - _t_phase2
+
     # ── Post-apply: assembler working + completion check ─────────
+    if PROFILING_ENABLED:
+        _t_post = time.perf_counter()
+
     produced_recipe_ids: list[int] = []
     for entity in fired:
         if (entity.entity_type != EntityType.ASSEMBLER
@@ -628,8 +689,20 @@ def tick(entity_board: EntityBoard, recipes=None) -> tuple[int, list[int], list[
                 _assembler_complete(entity, entity_board, produced_recipe_ids,
                                     research_recipe_ids, recipes=recipes)
 
+    if PROFILING_ENABLED:
+        _profile_data['post_apply'] += time.perf_counter() - _t_post
+
     # Increment global tick counter
     entity_board.tick_count += 1
+
+    if PROFILING_ENABLED:
+        _profile_data['tick_total'] += time.perf_counter() - _t0
+        _profile_data['tick_count'] += 1
+        _profile_data['entity_count'] += len(entities)
+        _profile_data['fired_count'] += len(fired)
+        _profile_data['intent_count'] += len(intents)
+        if _profile_data['tick_count'] >= _PROFILE_INTERVAL:
+            _print_tick_profile()
 
     return len(fired), produced_recipe_ids, research_recipe_ids
 

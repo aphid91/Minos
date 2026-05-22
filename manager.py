@@ -1,5 +1,6 @@
 import math
 import os
+import time
 import glfw
 from ui import UIBase
 from viewport import ViewportWindow
@@ -21,6 +22,44 @@ from engine.generator import generate_challenge
 from engine.minter import mint_recipe, compute_footprint, compute_adjacent_cells
 from engine.tick import _world_offset, PYLON_BASE_RADIUS, expand_footprint
 from render import GridRenderer
+
+
+# ── Frame profiling ──────────────────────────────────────────────
+
+FRAME_PROFILING_ENABLED = True
+
+_FRAME_PROFILE_INTERVAL = 60  # print summary every N frames
+
+_frame_profile_data = {
+    'frame_total': 0.0,
+    'tick_time': 0.0,
+    'port_grid': 0.0,
+    'pylon_grid': 0.0,
+    'overlays': 0.0,
+    'render': 0.0,
+    'ui_frame': 0.0,
+    'frame_count': 0,
+}
+
+
+def _print_frame_profile():
+    d = _frame_profile_data
+    n = d['frame_count']
+    if n == 0:
+        return
+    print(f"=== FRAME PROFILE ({n} frames) ===")
+    print(f"  Total frame:       {d['frame_total']*1000/n:7.2f} ms/frame")
+    print(f"  Tick time:         {d['tick_time']*1000/n:7.2f} ms/frame")
+    print(f"  Port grid:         {d['port_grid']*1000/n:7.2f} ms/frame")
+    print(f"  Pylon grid:        {d['pylon_grid']*1000/n:7.2f} ms/frame")
+    print(f"  Overlays:          {d['overlays']*1000/n:7.2f} ms/frame")
+    print(f"  Render:            {d['render']*1000/n:7.2f} ms/frame")
+    print(f"  UI frame:          {d['ui_frame']*1000/n:7.2f} ms/frame")
+    fps = n / d['frame_total'] if d['frame_total'] > 0 else 0
+    print(f"  Effective FPS:     {fps:.1f}")
+    print(f"{'='*40}")
+    for k in d:
+        d[k] = 0
 
 
 def _polygon_offsets(n: int, spacing: float) -> list[tuple[float, float]]:
@@ -1686,12 +1725,19 @@ class Orchestrator:
             self.last_mouse_cell = current_cell
 
     def frame(self, dt):
+        if FRAME_PROFILING_ENABLED:
+            _ft0 = time.perf_counter()
+
         # Game board always ticks when unpaused, even during research
         ticks_this_frame = 0
         if not self.paused:
+            if FRAME_PROFILING_ENABLED:
+                _tick_t0 = time.perf_counter()
             for _ in range(self.ticks_per_frame):
                 self._step_game_tick()
                 ticks_this_frame += 1
+            if FRAME_PROFILING_ENABLED:
+                _frame_profile_data['tick_time'] += time.perf_counter() - _tick_t0
 
         # Accumulate FPS / TPS
         self._fps_accum += dt
@@ -1732,13 +1778,25 @@ class Orchestrator:
             selection_box = (float(r[0]), float(r[1]), float(r[2]), float(r[3]))
 
         # Recompute port grid for all entities
+        if FRAME_PROFILING_ENABLED:
+            _port_t0 = time.perf_counter()
         self._recompute_port_grid()
+        if FRAME_PROFILING_ENABLED:
+            _frame_profile_data['port_grid'] += time.perf_counter() - _port_t0
 
         # Recompute pylon power grid for selected pylons
+        if FRAME_PROFILING_ENABLED:
+            _pylon_t0 = time.perf_counter()
         self._recompute_pylon_grid()
+        if FRAME_PROFILING_ENABLED:
+            _frame_profile_data['pylon_grid'] += time.perf_counter() - _pylon_t0
 
         # Compute overlay circles and text labels
+        if FRAME_PROFILING_ENABLED:
+            _overlay_t0 = time.perf_counter()
         overlay_circles, overlay_labels = self._compute_overlays()
+        if FRAME_PROFILING_ENABLED:
+            _frame_profile_data['overlays'] += time.perf_counter() - _overlay_t0
 
         if not self._show_overlay_circles:
             overlay_circles = []
@@ -1757,11 +1815,24 @@ class Orchestrator:
         self._current_overlay_labels = overlay_labels if self._show_overlay_text else []
 
         # Render grid to offscreen framebuffer
+        if FRAME_PROFILING_ENABLED:
+            _render_t0 = time.perf_counter()
         self.renderer.render(selection_box=selection_box,
                              overlay_circles=overlay_circles)
 
         # Restore default framebuffer for ImGui
         self.ctx.screen.use()
+        if FRAME_PROFILING_ENABLED:
+            _frame_profile_data['render'] += time.perf_counter() - _render_t0
 
         # Draw UI (includes viewport panel showing render target)
+        if FRAME_PROFILING_ENABLED:
+            _ui_t0 = time.perf_counter()
         self.ui.frame()
+        if FRAME_PROFILING_ENABLED:
+            _frame_profile_data['ui_frame'] += time.perf_counter() - _ui_t0
+
+            _frame_profile_data['frame_total'] += time.perf_counter() - _ft0
+            _frame_profile_data['frame_count'] += 1
+            if _frame_profile_data['frame_count'] >= _FRAME_PROFILE_INTERVAL:
+                _print_frame_profile()
