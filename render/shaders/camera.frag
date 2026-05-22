@@ -246,12 +246,13 @@ void main() {
         if (hue >= 0.999) {
             base = vec3(0.85);  // White-line mino: light gray
         } else {
-            base = hsv2rgb(vec3(hue, 0.8, 1.0));
+            base = hsv2rgb(vec3(hue, 0.9, 1.0));
         }
-
+        fragColor=vec4(base,1.);
         // Cargo indicator: centered colored dot (inner 40% of cell)
         if (cargo_hue >= 0.0) {
             vec2 d = abs(cell_frac - 0.5);
+            if(d.x<.3&&d.y<.3){fragColor.xyz=hsv2rgb(vec3(cargo_hue, 0.6, .30));}
             if (d.x < 0.2 && d.y < 0.2) {
                 vec3 cargo_color;
                 if (cargo_hue >= 0.999) {
@@ -260,11 +261,7 @@ void main() {
                     cargo_color = hsv2rgb(vec3(cargo_hue, 0.9, 1.0));
                 }
                 fragColor = vec4(cargo_color, 1.0);
-            } else {
-                fragColor = vec4(base, 1.0);
             }
-        } else {
-            fragColor = vec4(base, 1.0);
         }
         vec3 borders = border_overlay(cell,board_id,cell_frac,grid_tex);
         float border_dist = min(borders.x+.1,min(borders.y+.05,borders.z));
