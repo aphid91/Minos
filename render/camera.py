@@ -19,7 +19,9 @@ class Camera:
         self.program = None
         self.vao = None
         self.target_framebuffer = None
-        self.target_dimensions = target_dimensions
+        self.display_dimensions = target_dimensions  # viewport size (for mouse math)
+        self.target_dimensions = target_dimensions    # render target size (may be scaled)
+        self.ssaa_scale: int = 1                      # 1 = off, 2 = 2x supersampling
 
         # Camera state
         self.center_x = 0.5
@@ -69,9 +71,12 @@ class Camera:
             self.render_target.release()
         if self.target_framebuffer is not None:
             self.target_framebuffer.release()
-        self.target_dimensions = new_dimensions
-        self.render_target = self.ctx.texture(new_dimensions, 4)
-        self.render_target.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        self.display_dimensions = new_dimensions
+        s = self.ssaa_scale
+        self.target_dimensions = (new_dimensions[0] * s, new_dimensions[1] * s)
+        self.render_target = self.ctx.texture(self.target_dimensions, 4)
+        filt = moderngl.LINEAR if s > 1 else moderngl.NEAREST
+        self.render_target.filter = (filt, filt)
         self.target_framebuffer = self.ctx.framebuffer(self.render_target)
 
     def update(self, window, dt, viewport_focused, camera_target_size):
@@ -108,7 +113,7 @@ class Camera:
         """
         zoom_factor = (zoom_factor-1)*ZOOM_SPEED+1 #zoom speed affects zoom factor.
 
-        tw, th = float(self.target_dimensions[0]), float(self.target_dimensions[1])
+        tw, th = float(self.display_dimensions[0]), float(self.display_dimensions[1])
         cw, ch = float(canvas_size[0]), float(canvas_size[1])
 
         # Compute aspect-corrected NDC at cursor position
@@ -140,12 +145,12 @@ class Camera:
         """Convert viewport-pixel coords to grid cell coords.
 
         screen_x, screen_y: mouse position relative to the viewport image,
-            ranging over [0, target_size]. Y=0 is top of viewport.
+            ranging over [0, display_size]. Y=0 is top of viewport.
         canvas_size: (grid_width, grid_height) in cells.
 
         Returns (cell_x, cell_y). May be out of bounds.
         """
-        tw, th = float(self.target_dimensions[0]), float(self.target_dimensions[1])
+        tw, th = float(self.display_dimensions[0]), float(self.display_dimensions[1])
         cw, ch = float(canvas_size[0]), float(canvas_size[1])
 
         # Normalize to [0, 1] then to NDC [-1, 1]
@@ -184,7 +189,7 @@ class Camera:
         Inverse of screen_to_grid(). Returns (screen_x, screen_y) where
         (0,0) is top-left of the viewport image.
         """
-        tw, th = float(self.target_dimensions[0]), float(self.target_dimensions[1])
+        tw, th = float(self.display_dimensions[0]), float(self.display_dimensions[1])
         cw, ch = float(canvas_size[0]), float(canvas_size[1])
 
         # Cell -> canvas UV
@@ -218,7 +223,7 @@ class Camera:
     def render_grid(self, grid_texture, selection_grid_texture, mino_ssbo,
                     ore_texture=None, port_texture=None, pylon_texture=None,
                     selection_box=(0.0, 0.0, 0.0, 0.0),
-                    overlay_circles=None):
+                    overlay_circles=None, show_cargo=True):
         """Render the grid to the camera framebuffer with pan/zoom/aspect correction."""
         if self.program is None or self.vao is None:
             return
@@ -236,6 +241,7 @@ class Camera:
         tryset(self.program, 'canvas_size', (float(grid_texture.size[0]), float(grid_texture.size[1])))
         tryset(self.program, 'target_size', (float(self.target_dimensions[0]), float(self.target_dimensions[1])))
         tryset(self.program, 'selection_box', selection_box)
+        tryset(self.program, 'show_cargo', 1 if show_cargo else 0)
 
         # Overlay circle uniforms (variable-radius circles)
         MAX_OVERLAYS = 64

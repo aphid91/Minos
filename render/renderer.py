@@ -1,3 +1,5 @@
+import time
+
 import moderngl
 
 from engine.mino import MAX_MINOS
@@ -64,6 +66,10 @@ class GridRenderer:
         # Camera owns the render target framebuffer
         self.camera = Camera(ctx, viewport_size)
 
+        # Profiling: last render() timing split (seconds)
+        self.last_upload_time: float = 0.0
+        self.last_draw_time: float = 0.0
+
     def rebind(self, board: MinoBoard, selection: SelectionBoard):
         """Swap to a different board and selection board.
 
@@ -112,8 +118,10 @@ class GridRenderer:
         selection._grid_dirty = True
 
     def render(self, selection_box=(0.0, 0.0, 0.0, 0.0),
-               overlay_circles=None):
+               overlay_circles=None, show_cargo=True):
         """Upload dirty data and render the grid through the camera."""
+        _t_upload = time.perf_counter()
+
         # Upload grid if dirty
         if self.board._grid_dirty:
             self.grid_texture.write(self.board._grid.T.tobytes())
@@ -145,11 +153,17 @@ class GridRenderer:
             self.board._pylon_dirty = False
 
         # Render through camera (pan/zoom/aspect + grid lookup in one pass)
+        _t_draw = time.perf_counter()
+        self.last_upload_time = _t_draw - _t_upload
+
         self.camera.render_grid(self.grid_texture, self.selection_grid_texture,
                                 self.mino_ssbo, self.ore_texture,
                                 self.port_texture, self.pylon_texture,
                                 selection_box=selection_box,
-                                overlay_circles=overlay_circles or [])
+                                overlay_circles=overlay_circles or [],
+                                show_cargo=show_cargo)
+
+        self.last_draw_time = time.perf_counter() - _t_draw
 
     def reload(self):
         """Hot-reload shaders."""

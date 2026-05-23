@@ -12,6 +12,7 @@ uniform usampler2D port_tex;  // per-cell port overlay: 0=none, bits: 1=up 2=rig
 uniform usampler2D pylon_tex; // per-cell power overlay: 0=unpowered, 1=powered
 uniform int overlay_count;    // 0..64: active overlay circles
 uniform vec4 overlays[64];   // (frac_x, frac_y, hue, radius) per overlay circle
+uniform int show_cargo;       // 1 = draw cargo dots, 0 = hide
 
 // MINO_STRUCT
 struct Mino {
@@ -227,11 +228,11 @@ void main() {
     // Fractional position within the cell (0..1)
     vec2 cell_f = canvas_uv * vec2(size);
     vec2 cell_frac = fract(cell_f);
-
-    if (sel_id != 0u) {
+    #define BASE_BRIGHTNESS 0.5
+    if (sel_id != 0u) {    
         // MINO_STRUCT
         float hue = minos[sel_id].hue;
-        vec3 base = hsv2rgb(vec3(hue, 0.8, 1.0));
+        vec3 base = hsv2rgb(vec3(hue, 0.8, BASE_BRIGHTNESS));
         vec3 tint = (board_id != 0u) ? vec3(1.0, 0.0, 0.0) : vec3(1.0, 1.0, 1.0);
         fragColor = vec4(mix(base, tint, 0.6), 1.0);
         vec3 borders = border_overlay(cell,sel_id,cell_frac,selection_grid_tex);
@@ -246,24 +247,22 @@ void main() {
         if (hue >= 0.999) {
             base = vec3(0.85);  // White-line mino: light gray
         } else {
-            base = hsv2rgb(vec3(hue, 0.9, 1.0));
+            base = hsv2rgb(vec3(hue, 0.9, BASE_BRIGHTNESS));
         }
         fragColor=vec4(base,1.);
+        //Distance to borders .xyz is cell | Mino | Entity
+        vec3 borders = border_overlay(cell,board_id,cell_frac,grid_tex);
         // Cargo indicator: centered colored dot (inner 40% of cell)
-        if (cargo_hue >= 0.0) {
-            vec2 d = abs(cell_frac - 0.5);
-            if(d.x<.3&&d.y<.3){fragColor.xyz=hsv2rgb(vec3(cargo_hue, 0.6, .30));}
-            if (d.x < 0.2 && d.y < 0.2) {
-                vec3 cargo_color;
-                if (cargo_hue >= 0.999) {
-                    cargo_color = vec3(1.0);  // electron = white
-                } else {
-                    cargo_color = hsv2rgb(vec3(cargo_hue, 0.9, 1.0));
-                }
-                fragColor = vec4(cargo_color, 1.0);
+        if (show_cargo != 0 && cargo_hue >= 0.0) {
+            vec3 cargo_color = cargo_hue >= 0.999? vec3(1) : hsv2rgb(vec3(cargo_hue, 0.6, 1.0));
+            float dts = borders.z;
+            if(dts<.5){
+                cargo_color = hsv2rgb(vec3(cargo_hue, 0.6, .30));
+            }
+            if(dts>.3){
+                fragColor = vec4(cargo_color,1);
             }
         }
-        vec3 borders = border_overlay(cell,board_id,cell_frac,grid_tex);
         float border_dist = min(borders.x+.1,min(borders.y+.05,borders.z));
         fragColor *= min(border_dist*7,1);
         //fragColor -= vec4(min(vec3(1),borders.xyz*2),0);
@@ -343,7 +342,7 @@ void main() {
         vec3 tint = vec3(0.2, 0.6, 1.0);  // blue tint for power
         fragColor.rgb = mix(fragColor.rgb, tint, alpha);
     }
-
+    //TODO: MAKE THIS A  TEXTURE, OR AN ENTITY STRUCT COMPONENT. THERE MIGHT BE HUNDREDS OF OVERLAY CIRCLES
     // ── Overlay circles ────────────────────────────────────────
     // Each overlay is a colored circle at a fractional cell-space position.
     // Radius is per-circle (variable size). Position pre-computed on CPU.

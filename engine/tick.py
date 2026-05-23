@@ -33,6 +33,7 @@ _PROFILE_INTERVAL = 60  # print summary every N ticks
 
 _profile_data = {
     'tick_total': 0.0,
+    'entity_sort': 0.0,
     'powered_cells': 0.0,
     'phase1_intent': 0.0,
     'phase2_resolve_apply': 0.0,
@@ -51,6 +52,7 @@ def _print_tick_profile():
         return
     print(f"=== TICK PROFILE ({n} ticks) ===")
     print(f"  Total tick:        {d['tick_total']*1000/n:7.2f} ms/tick  ({d['tick_total']*1000:7.1f} ms total)")
+    print(f"  Entity sort:       {d['entity_sort']*1000/n:7.2f} ms/tick")
     print(f"  Powered cells:     {d['powered_cells']*1000/n:7.2f} ms/tick")
     print(f"  Phase 1 (intent):  {d['phase1_intent']*1000/n:7.2f} ms/tick")
     print(f"  Phase 2 (apply):   {d['phase2_resolve_apply']*1000/n:7.2f} ms/tick")
@@ -594,6 +596,9 @@ def tick(entity_board: EntityBoard, recipes=None) -> tuple[int, list[int], list[
 
     # Collect entities sorted by ascending entity ID for determinism.
     entities = sorted(entity_board._entities.values(), key=lambda e: e.id)
+
+    if PROFILING_ENABLED:
+        _profile_data['entity_sort'] += time.perf_counter() - _t0
 
     # Pre-compute powered cells from all pylons
     if PROFILING_ENABLED:

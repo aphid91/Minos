@@ -182,6 +182,8 @@ class UIBase:
                 "Text Labels", orch._show_overlay_text)
             _, orch._text_growth = imgui.checkbox(
                 "Text Growth", orch._text_growth)
+            _, orch._show_cargo = imgui.checkbox(
+                "Cargo Display", orch._show_cargo)
             changed, new_val = imgui.checkbox(
                 "Entity Type Colors", orch.entity_board.entity_type_colors)
             if changed:
@@ -189,6 +191,12 @@ class UIBase:
                 orch._research_entity_board.entity_type_colors = new_val
                 orch._game_entity_board.recolor_all()
                 orch._research_entity_board.recolor_all()
+            ssaa_on = orch.renderer.camera.ssaa_scale > 1
+            changed, ssaa_on = imgui.checkbox("2x Supersample", ssaa_on)
+            if changed:
+                cam = orch.renderer.camera
+                cam.ssaa_scale = 2 if ssaa_on else 1
+                cam.resize(cam.display_dimensions)
 
             if orch.board_mode == "game":
                 self._draw_game_panels(orch)

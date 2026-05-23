@@ -37,6 +37,8 @@ _frame_profile_data = {
     'pylon_grid': 0.0,
     'overlays': 0.0,
     'render': 0.0,
+    'render_upload': 0.0,
+    'render_draw': 0.0,
     'ui_frame': 0.0,
     'frame_count': 0,
 }
@@ -54,9 +56,14 @@ def _print_frame_profile():
     print(f"  Pylon grid:        {d['pylon_grid']*1000/n:7.2f} ms/frame")
     print(f"  Overlays:          {d['overlays']*1000/n:7.2f} ms/frame")
     print(f"  Render:            {d['render']*1000/n:7.2f} ms/frame")
+    print(f"    Upload:          {d['render_upload']*1000/n:7.2f} ms/frame")
+    print(f"    Draw:            {d['render_draw']*1000/n:7.2f} ms/frame")
     print(f"  UI frame:          {d['ui_frame']*1000/n:7.2f} ms/frame")
     fps = n / d['frame_total'] if d['frame_total'] > 0 else 0
+    accounted = (d['tick_time'] + d['port_grid'] + d['pylon_grid']
+                 + d['overlays'] + d['render'] + d['ui_frame'])
     print(f"  Effective FPS:     {fps:.1f}")
+    print(f"  Accounted:         {accounted*1000/n:7.2f} ms/frame")
     print(f"{'='*40}")
     for k in d:
         d[k] = 0
@@ -150,6 +157,9 @@ class Orchestrator:
         self._place_drag_bbox: tuple[int, int] | None = None  # (width, height) in cells
         self._place_drag_mouse_start: tuple[float, float] | None = None  # screen px at drag start
 
+        # Port grid dirty flag — set True when port grid needs recomputation
+        self._port_grid_dirty: bool = True
+
         # Ore placement debug state
         self._ore_place_type = None  # CargoType | None — active ore brush
 
@@ -194,6 +204,7 @@ class Orchestrator:
         self._show_overlay_circles: bool = True
         self._show_overlay_text: bool = True
         self._text_growth: bool = True
+        self._show_cargo: bool = True
         self._current_overlay_labels: list = []
         self.text_overlay = TextOverlay()
         self.research_circle_radius: float = 0.375   # ~3/4 cell diameter / 2
@@ -285,6 +296,7 @@ class Orchestrator:
                 for mino in entity.minos:
                     self.selection.add(mino)
                 return False
+            self._port_grid_dirty = True
         del self._selected_entities[entity.id]
         return True
 
@@ -397,6 +409,7 @@ class Orchestrator:
                 self._exit_move_mode()
             else:
                 self.selection.rotate(ax, ay, direction)
+            self._port_grid_dirty = True
             return
 
         # Delete selection: works whenever selection is non-empty (not in place mode)
@@ -556,6 +569,7 @@ class Orchestrator:
         self.anchor_cell = anchor
         self.last_mouse_cell = anchor
         self.mode = "move"
+        self._port_grid_dirty = True
 
     def _move_right_down(self):
         """Delete selection (return to inventory) and exit move mode."""
@@ -577,6 +591,7 @@ class Orchestrator:
             entity.release()
         self._selected_entities.clear()
         self.selection.clear()
+        self._port_grid_dirty = True
         if self.mode == "move":
             self._exit_move_mode()
 
@@ -604,6 +619,7 @@ class Orchestrator:
                 for mino in entity.minos:
                     self.selection.add(mino)
         self.mode = "select"
+        self._port_grid_dirty = True
         self.anchor_cell = None
         self.last_mouse_cell = None
         self.drag_move = False
@@ -741,6 +757,7 @@ class Orchestrator:
             if self.entity_board.add(clone):
                 if self.board_mode == "game" and recipe_id is not None:
                     self.player_state.consume(recipe_id)
+                self._port_grid_dirty = True
             else:
                 # Collision: discard the clone
                 for mino in clone.minos:
@@ -849,6 +866,7 @@ class Orchestrator:
         self._place_entity = ghost
         self.last_mouse_cell = (cx, cy)
         self.mode = "place"
+        self._port_grid_dirty = True
 
     def _place_confirm(self):
         """Try to place the ghost entity on the board. On success, spawn a new
@@ -867,6 +885,7 @@ class Orchestrator:
             return
 
         # Successfully placed — consume inventory in game mode
+        self._port_grid_dirty = True
         if self.board_mode == "game" and self._place_recipe_id is not None:
             self.player_state.consume(self._place_recipe_id)
 
@@ -908,6 +927,7 @@ class Orchestrator:
         self.last_mouse_cell = None
         self.mode = "select"
         self._place_drag_end()
+        self._port_grid_dirty = True
 
     def _place_drag_begin(self):
         """Place the first piece and start tracking a drag-to-place operation."""
@@ -1000,6 +1020,7 @@ class Orchestrator:
             if dx != 0 or dy != 0:
                 self.selection.translate(dx, dy)
                 self.last_mouse_cell = current_cell
+                self._port_grid_dirty = True
 
     def _update_place_drag(self, current_cell: tuple[int, int]):
         """Per-frame update during a drag-to-place operation."""
@@ -1020,6 +1041,7 @@ class Orchestrator:
                     if dx != 0 or dy != 0:
                         self.selection.translate(dx, dy)
                         self.last_mouse_cell = current_cell
+                        self._port_grid_dirty = True
                     return
 
             # Axis not yet locked — check if grid displacement is large enough
@@ -1039,6 +1061,7 @@ class Orchestrator:
                 if dx != 0 or dy != 0:
                     self.selection.translate(dx, dy)
                     self.last_mouse_cell = current_cell
+                    self._port_grid_dirty = True
                 return
 
         # Axis is locked — compute how many placements should exist
@@ -1068,6 +1091,7 @@ class Orchestrator:
         if dx != 0 or dy != 0:
             self.selection.translate(dx, dy)
             self.last_mouse_cell = (target_x, target_y)
+            self._port_grid_dirty = True
 
         # Place pieces until we've caught up to target_count
         while self._place_drag_count < target_count:
@@ -1106,6 +1130,7 @@ class Orchestrator:
             if gx != 0 or gy != 0:
                 self.selection.translate(gx, gy)
                 self.last_mouse_cell = (next_x, next_y)
+                self._port_grid_dirty = True
 
     # ── Port visualization ──────────────────────────────────────
 
@@ -1273,6 +1298,7 @@ class Orchestrator:
         self.mode = "select"
         self._selected_entities.clear()
         self._ore_place_type = None
+        self._port_grid_dirty = True
 
         # Restore research camera state
         cam.center_x, cam.center_y, cam.zoom = self._research_camera_state
@@ -1303,6 +1329,7 @@ class Orchestrator:
         # Reset interaction state
         self.mode = "select"
         self._selected_entities.clear()
+        self._port_grid_dirty = True
 
         # Restore game camera state
         cam.center_x, cam.center_y, cam.zoom = self._game_camera_state
@@ -1335,6 +1362,7 @@ class Orchestrator:
         self._research_place_species = species
         self.last_mouse_cell = (cx, cy)
         self.mode = "place"
+        self._port_grid_dirty = True
 
     def clear_research_board(self):
         """Remove all entities and minos from the research board.
@@ -1359,6 +1387,7 @@ class Orchestrator:
         if (self._active_challenge is not None
                 and self._active_challenge.white_line_cells):
             self._place_white_line_minos(self._active_challenge.white_line_cells)
+        self._port_grid_dirty = True
 
     # ── Research workflow (Step 12) ─────────────────────────────
 
@@ -1483,6 +1512,7 @@ class Orchestrator:
             self._io_pick_needed_outputs = 1
 
         self.mode = "io_pick"
+        self._port_grid_dirty = True
 
     def _io_pick_click(self, vp_mouse):
         """Handle a click during I/O picking mode — picks output port(s)."""
@@ -1494,6 +1524,7 @@ class Orchestrator:
         if cell in self._io_pick_outputs:
             return  # Already picked this cell
         self._io_pick_outputs.append(cell)
+        self._port_grid_dirty = True
 
         # Check if all output ports are picked
         if len(self._io_pick_outputs) >= self._io_pick_needed_outputs:
@@ -1532,6 +1563,7 @@ class Orchestrator:
         self._io_pick_outputs = []
         self._io_pick_needed_outputs = 0
         self.mode = "select"
+        self._port_grid_dirty = True
 
     # ── Demand indicators (research board) ────────────────────
 
@@ -1637,6 +1669,7 @@ class Orchestrator:
             print(f"No save file found at {filepath}")
             return
         load_game(self, filepath)
+        self._port_grid_dirty = True
 
     # ── Tick control ─────────────────────────────────────────────
 
@@ -1723,6 +1756,7 @@ class Orchestrator:
                 self.anchor_cell[1] + dy,
             )
             self.last_mouse_cell = current_cell
+            self._port_grid_dirty = True
 
     def frame(self, dt):
         if FRAME_PROFILING_ENABLED:
@@ -1757,8 +1791,8 @@ class Orchestrator:
             self.renderer.camera.update(self.window, dt, viewport_focused, viewport_size)
 
         # Resize render target if viewport changed size
-        rt = self.renderer.camera.target_dimensions
-        if viewport_size[0] > 0 and viewport_size[1] > 0 and (rt[0] != viewport_size[0] or rt[1] != viewport_size[1]):
+        dd = self.renderer.camera.display_dimensions
+        if viewport_size[0] > 0 and viewport_size[1] > 0 and (dd[0] != viewport_size[0] or dd[1] != viewport_size[1]):
             self.renderer.resize(viewport_size)
 
         # Selection state machine updates
@@ -1777,10 +1811,12 @@ class Orchestrator:
             r = self.drag_rect
             selection_box = (float(r[0]), float(r[1]), float(r[2]), float(r[3]))
 
-        # Recompute port grid for all entities
+        # Recompute port grid only when entities have changed
         if FRAME_PROFILING_ENABLED:
             _port_t0 = time.perf_counter()
-        self._recompute_port_grid()
+        if self._port_grid_dirty:
+            self._recompute_port_grid()
+            self._port_grid_dirty = False
         if FRAME_PROFILING_ENABLED:
             _frame_profile_data['port_grid'] += time.perf_counter() - _port_t0
 
@@ -1818,12 +1854,15 @@ class Orchestrator:
         if FRAME_PROFILING_ENABLED:
             _render_t0 = time.perf_counter()
         self.renderer.render(selection_box=selection_box,
-                             overlay_circles=overlay_circles)
+                             overlay_circles=overlay_circles,
+                             show_cargo=self._show_cargo)
 
         # Restore default framebuffer for ImGui
         self.ctx.screen.use()
         if FRAME_PROFILING_ENABLED:
             _frame_profile_data['render'] += time.perf_counter() - _render_t0
+            _frame_profile_data['render_upload'] += self.renderer.last_upload_time
+            _frame_profile_data['render_draw'] += self.renderer.last_draw_time
 
         # Draw UI (includes viewport panel showing render target)
         if FRAME_PROFILING_ENABLED:
