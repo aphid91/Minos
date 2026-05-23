@@ -1653,6 +1653,40 @@ class Orchestrator:
 
         return circles[:64], labels[:64]
 
+    def _sync_research_status(self):
+        """Write per-mino status for research mode: total unmet demands per entity."""
+        board = self.board
+        mino_data = board._mino_data
+
+        # Zero out status for all placed minos
+        for mino_id in board._minos:
+            mino_data[mino_id, 3] = 0.0
+
+        if self._active_challenge is None:
+            board._mino_data_dirty = True
+            return
+
+        all_demands = compute_all_demands(self._active_challenge, board)
+
+        # Aggregate total unmet demands per entity
+        entity_totals: dict[int, int] = {}
+        for mino_id, status in all_demands:
+            entity_id = self.entity_board._mino_to_entity.get(mino_id)
+            if entity_id is None:
+                continue
+            total = sum(v for v in status.values() if v > 0)
+            entity_totals[entity_id] = entity_totals.get(entity_id, 0) + total
+
+        # Write status to each mino in the entity
+        for entity_id, total in entity_totals.items():
+            entity = self.entity_board._entities.get(entity_id)
+            if entity is None:
+                continue
+            for mino in entity.minos:
+                mino_data[mino._id, 3] = float(total)
+
+        board._mino_data_dirty = True
+
     # ── Save / Load ──────────────────────────────────────────────
 
     def save(self, filename: str = "quicksave") -> str:
@@ -1772,6 +1806,10 @@ class Orchestrator:
                 ticks_this_frame += 1
             if FRAME_PROFILING_ENABLED:
                 _frame_profile_data['tick_time'] += time.perf_counter() - _tick_t0
+
+        # Sync research-mode status per frame (board changes via user interaction)
+        if self.board_mode == "research":
+            self._sync_research_status()
 
         # Accumulate FPS / TPS
         self._fps_accum += dt

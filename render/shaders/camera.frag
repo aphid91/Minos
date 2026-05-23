@@ -19,6 +19,7 @@ struct Mino {
     float hue;
     float cargo_hue;  // -1.0 = no cargo, 0.0..1.0 = cargo hue, 1.0 = electron (white)
     float entity_id;  // 0.0 = no entity, >0 = entity ID
+    float status;     // game: 0=working, 1=idle, 2=blocked; research: unmet demand count
 };
 
 // MINO_STRUCT
@@ -228,10 +229,12 @@ void main() {
     // Fractional position within the cell (0..1)
     vec2 cell_f = canvas_uv * vec2(size);
     vec2 cell_frac = fract(cell_f);
-    #define BASE_BRIGHTNESS 0.5
+    
+    #define BASE_BRIGHTNESS (0.5+(status==0?.5:0))
     if (sel_id != 0u) {    
         // MINO_STRUCT
         float hue = minos[sel_id].hue;
+        float status = minos[sel_id].status;
         vec3 base = hsv2rgb(vec3(hue, 0.8, BASE_BRIGHTNESS));
         vec3 tint = (board_id != 0u) ? vec3(1.0, 0.0, 0.0) : vec3(1.0, 1.0, 1.0);
         fragColor = vec4(mix(base, tint, 0.6), 1.0);
@@ -242,6 +245,7 @@ void main() {
     } else if (board_id != 0u) {
         // MINO_STRUCT
         float hue = minos[board_id].hue;
+        float status = minos[board_id].status;
         float cargo_hue = minos[board_id].cargo_hue;
         vec3 base;
         if (hue >= 0.999) {
@@ -254,10 +258,10 @@ void main() {
         vec3 borders = border_overlay(cell,board_id,cell_frac,grid_tex);
         // Cargo indicator: centered colored dot (inner 40% of cell)
         if (show_cargo != 0 && cargo_hue >= 0.0) {
-            vec3 cargo_color = cargo_hue >= 0.999? vec3(1) : hsv2rgb(vec3(cargo_hue, 0.6, 1.0));
+            vec3 cargo_color = cargo_hue >= 0.999? vec3(1) : hsv2rgb(vec3(cargo_hue, 0.8, 1.0));
             float dts = borders.z;
-            if(dts<.5){
-                cargo_color = hsv2rgb(vec3(cargo_hue, 0.6, .30));
+            if(dts<.35){
+                cargo_color = hsv2rgb(vec3(cargo_hue, 0.6, .10));
             }
             if(dts>.3){
                 fragColor = vec4(cargo_color,1);

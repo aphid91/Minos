@@ -697,6 +697,9 @@ def tick(entity_board: EntityBoard, recipes=None) -> tuple[int, list[int], list[
     if PROFILING_ENABLED:
         _profile_data['post_apply'] += time.perf_counter() - _t_post
 
+    # ── Status sync for fired entities ────────────────────────────
+    _sync_status(fired, entity_board)
+
     # Increment global tick counter
     entity_board.tick_count += 1
 
@@ -786,3 +789,71 @@ def _apply_intent(intent, entity, entity_board, research_recipe_ids=None):
             mb = entity_board.mino_board
             _sync_cargo_visual(source, mb)
             _sync_cargo_visual(puller, mb)
+
+
+# ── Entity status computation ────────────────────────────────────
+
+def _is_output_blocked(entity, entity_board):
+    """Check whether ALL output ports of an entity are blocked.
+
+    A port is blocked if:
+      - No entity is present at the target cell, OR
+      - The entity at the target cell already has cargo.
+
+    Returns True only if every output port is blocked.
+    """
+    extras = entity.extras
+    if extras is None:
+        return False
+
+    mino0 = entity.minos[0]
+    orient = mino0.transform.orientation
+    wx, wy = mino0.transform.x, mino0.transform.y
+
+    if isinstance(extras, SplitterExtras):
+        offsets = extras.output_offsets
+    else:
+        # BeltExtras, BridgeExtras, SingleOutputExtras all have output_offset
+        offsets = (extras.output_offset,)
+
+    for offset in offsets:
+        ox, oy = _world_offset(offset, orient, wx, wy)
+        target = entity_board.entity_at(ox, oy)
+        if target is not None and target.cargo is None:
+            return False  # At least one output can accept cargo
+    return True
+
+
+def _sync_status(fired, entity_board):
+    """Update status for each fired entity based on its post-tick state.
+
+    Called once per tick after all intents are applied and assembler
+    post-apply is complete.  Only updates entities that fired this tick.
+
+    Status values:
+      0.0 = working
+      1.0 = idle/waiting
+      2.0 = blocked (has cargo, all outputs blocked)
+    """
+    mino_board = entity_board.mino_board
+    for entity in fired:
+        etype = entity.entity_type
+
+        if etype == EntityType.ASSEMBLER or etype == EntityType.LAB:
+            if entity.state is not None and entity.state.work_remaining > 0:
+                status = 0.0
+            else:
+                status = 1.0
+        elif etype in (EntityType.BELT, EntityType.SPLITTER, EntityType.BRIDGE,
+                       EntityType.DRILL, EntityType.PYLON):
+            if entity.cargo is not None and _is_output_blocked(entity, entity_board):
+                status = 2.0
+            else:
+                status = 0.0
+        else:
+            status = 0.0
+
+        for mino in entity.minos:
+            mino_board._mino_data[mino._id, 3] = status
+    if fired:
+        mino_board._mino_data_dirty = True
